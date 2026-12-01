@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Rust Workspace, UI & Tauri Shell (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src-tauri -> src-tauri/target
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Build native macOS voice helper (baton-voice)
+        run: ./macos-helper/build.sh
+
+      - name: Install UI dependencies, typecheck & build frontend
+        run: |
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui typecheck
+          pnpm --dir ui build
+
+      - name: Check Rust workspace
+        run: cargo check --workspace --all-targets
+
+      - name: Run deterministic Rust unit & integration tests
+        run: |
+          cargo test -p baton-protocol
+          cargo test -p baton-adapters --lib
+          cargo test -p baton-adapters --test mock_drivers
+          cargo test -p baton-daemon -- --skip test_default_drivers_discover_real_agy_and_pi_over_rest
+          cargo test -p baton-cli
+
+      - name: Build release daemon & CLI binaries for Tauri resource check
+        run: cargo build --workspace --release
+
+      - name: Check Tauri desktop shell crate
+        run: cargo check --manifest-path src-tauri/Cargo.toml

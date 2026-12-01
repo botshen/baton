@@ -1,0 +1,32 @@
+# Rust & Tauri build artifacts
+/target/
+**/target/
+src-tauri/target/
+
+# Frontend dependencies & build output
+node_modules/
+**/node_modules/
+ui/node_modules/
+ui/dist/
+
+# Compiled macOS Swift voice helper binary (source & build.sh are tracked)
+macos-helper/bin/
+
+# Design/UI review scratch & temporary probe artifacts
+.oil-ui/
+
+# Release archives & disk images
+*.dmg
+*.zip
+*.tar.gz
+
+# macOS & editor metadata
+.DS_Store
+**/.DS_Store
+*.swp
+*.swo
+*~
+
+# Local environment overrides
+.env
+.env.local
