@@ -1,621 +1,694 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  ArrowUpRight,
+  AlertCircle,
+  ArrowDown,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
+  ExternalLink,
   FileDiff,
-  GitBranch,
   GitFork,
-  Loader2,
   ShieldAlert,
   Terminal,
-  XCircle,
+  X,
 } from 'lucide-react';
+import { formatDuration, tr, type AppLanguage } from '../lib/i18n';
+import type { MascotCoatId, SendBehavior } from '../lib/prefs';
 import type {
   AgentCatalogEntry,
   ApprovalDecision,
   ApprovalRequest,
-  RuntimeMode,
   SessionSummary,
   TranscriptItem,
 } from '../types/protocol';
 import { Composer } from './Composer';
-import {
-  EngineMark,
-  RuntimeModeLabel,
-  SessionStatusIndicator,
-} from './EngineIdentity';
+import { AgentLogo, DotMatrixSpinner, engineDisplayName } from './EngineIdentity';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { Mascot, type MascotMood } from './Mascot';
 
 interface SessionPaneProps {
+  lang: AppLanguage;
+  mascotCoat: MascotCoatId;
   session: SessionSummary;
   agents: AgentCatalogEntry[];
-  sessionsById: Map<string, SessionSummary>;
-  items: TranscriptItem[];
+  messages: TranscriptItem[];
   pendingApprovals: ApprovalRequest[];
+  sessionsById: Map<string, SessionSummary>;
+  isSecondary?: boolean;
+  onCloseSplit?: () => void;
   draft: string;
-  onDraftChange: (next: string) => void;
-  onSendMessage: (sessionId: string, text: string, steer: boolean) => Promise<boolean>;
-  sendError?: string | null;
-  onDismissSendError?: () => void;
+  onDraftChange: (v: string) => void;
+  onSendMessage: (sessionId: string, text: string, steer: boolean) => void;
   onStopSession: (sessionId: string, force: boolean) => void;
   onResolveApproval: (
     sessionId: string,
     approvalId: string,
     decision: ApprovalDecision
   ) => void;
-  onJumpToSession: (sessionId: string) => void;
   onOpenForkModal: (sessionId: string, upToItemId?: string) => void;
-  onOpenDiffDrawer: () => void;
-  onChangeRuntimeMode?: (mode: RuntimeMode) => void;
+  onJumpToSession: (sessionId: string) => void;
+  onOpenDiffForSession: (sessionId: string) => void;
+  onSlashCommand: (cmdId: string) => void;
+  onOpenAgentSettings: () => void;
+  sendBehavior: SendBehavior;
+  onChangeSendBehavior: (mode: SendBehavior) => void;
+  // Voice dictation
   voiceActive: boolean;
-  voiceDevice?: string;
+  voiceDeviceLabel: string;
   voiceBars: number[];
   voicePartial: string;
-  voiceError: string | null;
   voiceLocale: 'zh-CN' | 'en-US';
-  onToggleVoiceLocale: () => void;
+  voiceError: string | null;
   onToggleVoice: () => void;
+  onToggleVoiceLocale: () => void;
   onDismissVoiceError: () => void;
-  onSlashCommand: (cmd: string) => void;
-  isFocusedPane?: boolean;
-  onFocusPane?: () => void;
 }
 
-function formatClockTime(ts: number): string {
-  try {
-    const d = new Date(ts);
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return '';
+interface TurnBlock {
+  id: string;
+  userItem?: TranscriptItem;
+  processItems: TranscriptItem[];
+  replyItems: TranscriptItem[];
+  subagentItems: TranscriptItem[];
+  verificationItems: TranscriptItem[];
+  errorItems: TranscriptItem[];
+  startedAt: number;
+  endedAt: number;
+  isLive: boolean;
+}
+
+/**
+ * Groups linear TranscriptItems into clean pipi-style conversational turns:
+ * Each turn has at most one User bubble, one collapsible Process group
+ * (Thinking + Tool calls, open while running and auto-folded once settled),
+ * and unboxed Assistant prose directly on the page background.
+ */
+function groupIntoTurns(items: TranscriptItem[], sessionRunning: boolean): TurnBlock[] {
+  const turns: TurnBlock[] = [];
+  let current: TurnBlock | null = null;
+
+  const ensureTurn = (seed: TranscriptItem) => {
+    if (!current) {
+      current = {
+        id: seed.turnId || seed.id,
+        processItems: [],
+        replyItems: [],
+        subagentItems: [],
+        verificationItems: [],
+        errorItems: [],
+        startedAt: seed.createdAt,
+        endedAt: seed.createdAt,
+        isLive: false,
+      };
+      turns.push(current);
+    }
+    return current;
+  };
+
+  for (const item of items) {
+    if (item.role === 'user') {
+      current = {
+        id: item.turnId || item.id,
+        userItem: item,
+        processItems: [],
+        replyItems: [],
+        subagentItems: [],
+        verificationItems: [],
+        errorItems: [],
+        startedAt: item.createdAt,
+        endedAt: item.createdAt,
+        isLive: false,
+      };
+      turns.push(current);
+      continue;
+    }
+
+    const turn = ensureTurn(item);
+    turn.endedAt = Math.max(turn.endedAt, item.createdAt);
+
+    if (item.kind === 'thinking' || item.kind === 'tool_call') {
+      turn.processItems.push(item);
+    } else if (item.kind === 'subagent') {
+      turn.subagentItems.push(item);
+    } else if (item.kind === 'verification') {
+      turn.verificationItems.push(item);
+    } else if (item.kind === 'error') {
+      turn.errorItems.push(item);
+    } else {
+      turn.replyItems.push(item);
+    }
   }
+
+  if (turns.length > 0 && sessionRunning) {
+    turns[turns.length - 1].isLive = true;
+  }
+
+  return turns;
 }
 
-function CollapsibleTraceBlock({
-  label,
-  monoMeta,
-  statusIcon,
-  children,
-  defaultOpen = false,
+function UserBubble({
+  item,
+  lang,
 }: {
-  label: string;
-  monoMeta?: string;
-  statusIcon: React.ReactNode;
-  children: React.ReactNode;
-  defaultOpen?: boolean;
+  item: TranscriptItem;
+  lang: AppLanguage;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [expanded, setExpanded] = useState(false);
+  const lineCount = item.text.split('\n').length;
+  const isLong = lineCount > 6 || item.text.length > 460;
+
   return (
-    <div className="my-2 max-w-[72ch] rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65">
+    <div className="flex justify-end">
+      <div className="relative max-w-[72%] rounded-[16px] bg-[var(--secondary)] px-4 py-2.5 text-[var(--foreground)]">
+        <div
+          style={{ fontSize: 'var(--font-reading)' }}
+          className={`select-text whitespace-pre-wrap leading-[1.6] ${
+            isLong && !expanded ? 'max-h-[138px] overflow-hidden' : ''
+          }`}
+        >
+          {item.text}
+        </div>
+        {isLong && (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="mt-1 flex w-full items-center justify-center gap-1 text-[11px] text-[var(--subtle)] hover:text-[var(--foreground)]"
+          >
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform ${expanded ? 'rotate-180' : ''}`}
+            />
+            <span>{expanded ? tr('Collapse', '收起', lang) : tr('Expand', '展开', lang)}</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ToolCallLine({ item }: { item: TranscriptItem }) {
+  const [open, setOpen] = useState(false);
+  const isRunning = item.toolStatus === 'running' || item.streaming;
+  const isErr = item.toolStatus === 'error' || item.toolStatus === 'denied';
+  const hasOutput = Boolean(item.toolOutput?.trim() || item.toolArgs);
+
+  return (
+    <div className="text-[12.5px]">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        onClick={() => hasOutput && setOpen((v) => !v)}
+        className={`flex w-full items-center gap-2 rounded-[6px] py-1 text-left transition-colors ${
+          hasOutput ? 'hover:text-[var(--foreground)]' : 'cursor-default'
+        } text-[var(--muted-foreground)]`}
       >
-        <span className="inline-flex min-w-0 items-center gap-2">
-          {open ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+        <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+          {isRunning ? (
+            <DotMatrixSpinner size={12} />
+          ) : isErr ? (
+            <AlertCircle className="h-3 w-3 text-[var(--destructive)]" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            <Terminal className="h-3 w-3 text-[var(--subtle)]" />
           )}
-          {statusIcon}
-          <span className="truncate font-medium text-[var(--text-primary)]">{label}</span>
         </span>
-        {monoMeta && (
-          <span className="shrink-0 font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums">
-            {monoMeta}
-          </span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px]">
+          {item.text || item.toolName || 'tool'}
+        </span>
+        {hasOutput && (
+          <ChevronRight
+            className={`h-3 w-3 shrink-0 text-[var(--subtle)] transition-transform ${
+              open ? 'rotate-90' : ''
+            }`}
+          />
         )}
       </button>
-      {open && (
-        <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 text-[13px] leading-[1.6] text-[var(--text-secondary)]">
-          {children}
+
+      {open && hasOutput && (
+        <div className="mt-1 mb-1.5 ml-5 max-h-[240px] overflow-auto rounded-[8px] border-[0.5px] border-[var(--border)] bg-[var(--sunken)] p-2.5 font-mono text-[11.5px] leading-[1.5] text-[var(--muted-foreground)]">
+          {item.toolOutput?.trim() ||
+            (typeof item.toolArgs === 'string'
+              ? item.toolArgs
+              : JSON.stringify(item.toolArgs, null, 2))}
         </div>
       )}
     </div>
   );
 }
 
-function TurnCopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+function ApprovalCard({
+  approval,
+  lang,
+  onResolve,
+}: {
+  approval: ApprovalRequest;
+  lang: AppLanguage;
+  onResolve: (decision: ApprovalDecision) => void;
+}) {
   return (
-    <button
-      type="button"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1500);
-        } catch {
-          // Ignore
-        }
-      }}
-      className="btn-press inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-    >
-      {copied ? (
-        <>
-          <Check className="h-3 w-3 text-[var(--status-success)]" strokeWidth={1.9} />
-          <span className="text-[var(--status-success)]">Copied</span>
-        </>
-      ) : (
-        <>
-          <Copy className="h-3 w-3" strokeWidth={1.6} />
-          <span>Copy</span>
-        </>
+    <div className="my-3 rounded-[12px] border-[0.5px] border-[var(--hairline-hover)] bg-[var(--card)] p-3.5 shadow-[var(--shadow-field)]">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2">
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]" strokeWidth={1.8} />
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-[var(--foreground)]">
+              {approval.title}
+            </div>
+            {approval.description && (
+              <div className="mt-0.5 text-[13px] text-[var(--muted-foreground)]">
+                {approval.description}
+              </div>
+            )}
+          </div>
+        </div>
+        <span className="shrink-0 font-mono text-[11px] text-[var(--subtle)]">
+          {approval.toolName}
+        </span>
+      </div>
+
+      {approval.inputPreview && (
+        <pre className="mt-2.5 max-h-32 overflow-auto rounded-[8px] border-[0.5px] border-[var(--border)] bg-[var(--sunken)] px-3 py-2 font-mono text-[11.5px] text-[var(--foreground)]">
+          {approval.inputPreview}
+        </pre>
       )}
-    </button>
+
+      <div className="mt-3 flex items-center justify-end gap-1.5">
+        <button
+          type="button"
+          onClick={() => onResolve('deny')}
+          className="press-feedback h-7 rounded-[7px] border-[0.5px] border-[var(--hairline)] px-2.5 text-[12px] text-[var(--destructive)] hover:bg-[var(--accent)]"
+        >
+          {tr('Deny', '拒绝', lang)}
+        </button>
+        <button
+          type="button"
+          onClick={() => onResolve('allow_session')}
+          className="press-feedback h-7 rounded-[7px] border-[0.5px] border-[var(--hairline)] bg-[var(--secondary)] px-2.5 text-[12px] text-[var(--foreground)] hover:bg-[var(--accent)]"
+        >
+          {tr('Allow for Session', '本会话允许', lang)}
+        </button>
+        <button
+          type="button"
+          onClick={() => onResolve('allow')}
+          className="press-feedback h-7 rounded-[7px] bg-[var(--brand)] px-3 text-[12px] font-medium text-[var(--brand-foreground)] hover:opacity-90"
+        >
+          {tr('Allow Once', '允许一次', lang)}
+        </button>
+      </div>
+    </div>
   );
 }
 
+/**
+ * Clean unboxed pipi-style Conversation Surface.
+ */
 export function SessionPane({
+  lang,
+  mascotCoat,
   session,
   agents,
-  sessionsById,
-  items,
+  messages,
   pendingApprovals,
+  sessionsById,
+  isSecondary = false,
+  onCloseSplit,
   draft,
   onDraftChange,
   onSendMessage,
-  sendError = null,
-  onDismissSendError,
   onStopSession,
   onResolveApproval,
-  onJumpToSession,
   onOpenForkModal,
-  onOpenDiffDrawer,
-  onChangeRuntimeMode,
+  onJumpToSession,
+  onOpenDiffForSession,
+  onSlashCommand,
+  onOpenAgentSettings,
+  sendBehavior,
+  onChangeSendBehavior,
   voiceActive,
-  voiceDevice,
+  voiceDeviceLabel,
   voiceBars,
   voicePartial,
-  voiceError,
   voiceLocale,
-  onToggleVoiceLocale,
+  voiceError,
   onToggleVoice,
+  onToggleVoiceLocale,
   onDismissVoiceError,
-  onSlashCommand,
-  isFocusedPane = true,
-  onFocusPane,
 }: SessionPaneProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const agentInfo = agents.find((a) => a.id === session.agentId);
-  const isRunning = session.status === 'running' || session.status === 'starting';
+  const [autoFollow, setAutoFollow] = useState(true);
+  const [manualFoldChoice, setManualFoldChoice] = useState<Record<string, boolean>>({});
+  const [copiedReplyId, setCopiedReplyId] = useState<string | null>(null);
 
+  const isRunning = session.status === 'running' || session.status === 'starting';
+  const turns = useMemo(() => groupIntoTurns(messages, isRunning), [messages, isRunning]);
+
+  // Natural scroll follow — immediately cancels if user scrolls upward
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
-    if (pendingApprovals.length > 0 || isRunning) {
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 180;
-    if (nearBottom) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [session.id, items, pendingApprovals.length, isRunning]);
+    if (!el || !autoFollow) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages, pendingApprovals.length, autoFollow]);
 
-  const totalTokens =
-    (session.usage?.inputTokens || 0) + (session.usage?.outputTokens || 0);
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setAutoFollow(dist < 48);
+  };
+
+  const jumpToLatest = () => {
+    setAutoFollow(true);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+    }
+  };
+
+  const handleCopy = (id: string, text: string) => {
+    void navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedReplyId(id);
+    window.setTimeout(() => setCopiedReplyId((prev) => (prev === id ? null : prev)), 1500);
+  };
+
+  const mood: MascotMood = useMemo(() => {
+    if (session.status === 'error') return 'error';
+    if (session.status === 'starting') return 'sleep';
+    if (!isRunning) return 'idle';
+    const last = messages[messages.length - 1];
+    if (last?.kind === 'tool_call') return 'work';
+    if (last?.kind === 'thinking') return 'think';
+    if (last?.role === 'assistant' && last.streaming) return 'write';
+    return 'think';
+  }, [session.status, isRunning, messages]);
+
+  const activityText = useMemo(() => {
+    if (session.status === 'waiting_approval' || pendingApprovals.length > 0) {
+      return tr('Waiting for confirmation', '等待确认', lang);
+    }
+    if (session.status === 'starting') return tr('Waking up…', '正在唤醒…', lang);
+    if (!isRunning) return '';
+    const last = messages[messages.length - 1];
+    if (last?.kind === 'tool_call') return '';
+    if (last?.role === 'assistant' && last.streaming && last.text.trim()) return '';
+    return tr('Thinking', '正在思考', lang);
+  }, [session.status, pendingApprovals.length, isRunning, messages, lang]);
 
   return (
-    <section
-      aria-label={session.title}
-      onMouseDown={onFocusPane}
-      className={`flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-stage)] ${
-        !isFocusedPane ? 'opacity-95' : ''
-      }`}
-    >
-      {/* Session Context Header */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-stage)] px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <EngineMark agentId={session.agentId} size={20} />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate font-display text-[15px] font-semibold text-[var(--text-primary)]">
-                {session.title}
-              </h2>
-              <SessionStatusIndicator status={session.status} />
-            </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
-              <span className="font-medium text-[var(--text-secondary)]">
-                {agentInfo?.name || session.agentId}
+    <div className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-transparent">
+      {/* Compact secondary pane header ONLY when in Split Compare mode */}
+      {isSecondary && (
+        <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b-[0.5px] border-[var(--border)] px-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <AgentLogo agentId={session.agentId} size={13} />
+            <span className="truncate text-[12.5px] font-medium text-[var(--foreground)]">
+              {session.title || tr('Session', '会话', lang)}
+            </span>
+            {session.branch && (
+              <span className="truncate font-mono text-[11px] text-[var(--subtle)]">
+                {session.branch}
               </span>
-              {session.modelId && (
-                <span className="font-mono text-[11.5px]">{session.modelId}</span>
-              )}
-              {session.branch && (
-                <span className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--bg-subtle)] px-1.5 py-0.2 font-mono text-[11.5px] text-[var(--text-secondary)]">
-                  <GitBranch className="h-3 w-3" strokeWidth={1.7} />
-                  <span>{session.branch}</span>
-                </span>
-              )}
-              {session.parentSessionId && (
-                <button
-                  type="button"
-                  onClick={() => onJumpToSession(session.parentSessionId!)}
-                  className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--bg-accent-soft)] px-1.5 py-0.2 text-[11.5px] font-medium text-[var(--accent-text)] hover:underline"
-                >
-                  <span>Child of parent session</span>
-                  <ArrowUpRight className="h-3 w-3" />
-                </button>
-              )}
-            </div>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onOpenDiffForSession(session.id)}
+              title={tr('View Diff', '查看变更', lang)}
+              className="press-feedback flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+            >
+              <FileDiff className="h-3.5 w-3.5" />
+            </button>
+            {onCloseSplit && (
+              <button
+                type="button"
+                onClick={onCloseSplit}
+                title={tr('Close split pane', '关闭分屏', lang)}
+                className="press-feedback flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
+      )}
 
-        {/* Right Metrics & Handoff Actions */}
-        <div className="flex shrink-0 items-center gap-2">
-          {totalTokens > 0 && (
-            <span className="hidden font-mono text-[12px] text-[var(--text-muted)] tabular-nums xl:inline">
-              {totalTokens.toLocaleString()} tok
-              {session.usage?.costUsd > 0
-                ? ` · $${session.usage.costUsd.toFixed(3)}`
-                : ''}
-            </span>
-          )}
-
-          <button
-            type="button"
-            onClick={() => onOpenForkModal(session.id)}
-            title="Fork or hand off session context to another engine"
-            className="btn-press inline-flex h-[28px] items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            <GitFork className="h-3.5 w-3.5" strokeWidth={1.7} />
-            <span>Fork / Handoff</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenDiffDrawer}
-            title="Inspect Git Worktree Diff & Review (⌘D)"
-            className="btn-press inline-flex h-[28px] items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            <FileDiff className="h-3.5 w-3.5" strokeWidth={1.7} />
-            <span>Review Diff</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Streaming Transcript Scroll Container */}
+      {/* Scrollable Unboxed Transcript */}
       <div
         ref={scrollRef}
-        className="min-h-0 flex-1 overflow-y-auto px-5 py-5"
+        onScroll={handleScroll}
+        className="transcript-scroll-mask relative flex-1 overflow-y-auto px-6 pb-36 pt-6"
       >
-        <div className="mx-auto max-w-[780px] space-y-5">
-          {items.map((item) => {
-            // 1. User Prompt Turn
-            if (item.role === 'user') {
-              return (
-                <div key={item.id} className="group">
-                  <div className="max-w-[70ch] rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3">
-                    <p className="whitespace-pre-wrap text-[14.5px] leading-[1.62] text-[var(--text-primary)]">
-                      {item.text}
-                    </p>
-                  </div>
-                  <div className="mt-1 flex items-center gap-2 px-1 text-[12px] text-[var(--text-muted)]">
-                    <span className="tabular-nums">{formatClockTime(item.createdAt)}</span>
+        <div className="mx-auto w-full max-w-[720px] space-y-7">
+          {turns.map((turn) => {
+            const hasProcess = turn.processItems.length > 0;
+            const userChoice = manualFoldChoice[turn.id];
+            const processOpen = userChoice !== undefined ? userChoice : turn.isLive;
+            const elapsedMs = Math.max(1000, turn.endedAt - turn.startedAt);
+            const combinedReply = turn.replyItems.map((r) => r.text).join('\n\n');
+            const lastReplyItem = turn.replyItems[turn.replyItems.length - 1];
+
+            return (
+              <div key={turn.id} className="space-y-4">
+                {turn.userItem && <UserBubble item={turn.userItem} lang={lang} />}
+
+                {/* Collapsed Turn Process Header + Hairline (exact match to pipi chat-zh-dark.png) */}
+                {hasProcess && (
+                  <div>
                     <button
                       type="button"
-                      onClick={() => onOpenForkModal(session.id, item.id)}
-                      className="inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                      onClick={() =>
+                        setManualFoldChoice((prev) => ({
+                          ...prev,
+                          [turn.id]: !processOpen,
+                        }))
+                      }
+                      className="group flex items-center gap-1.5 py-1 text-[12px] text-[var(--subtle)] transition-colors hover:text-[var(--muted-foreground)]"
                     >
-                      <GitFork className="h-3 w-3" strokeWidth={1.7} />
-                      <span>Fork from here</span>
+                      <span className={turn.isLive ? 'animate-breath text-[var(--muted-foreground)]' : ''}>
+                        {turn.isLive
+                          ? tr('Working…', '正在处理…', lang)
+                          : lang === 'zh'
+                          ? `用时 ${formatDuration(elapsedMs, 'zh')}`
+                          : `Worked for ${formatDuration(elapsedMs, 'en')}`}
+                      </span>
+                      <ChevronRight
+                        className={`h-3 w-3 transition-transform duration-150 ${
+                          processOpen ? 'rotate-90' : ''
+                        }`}
+                        strokeWidth={1.8}
+                      />
                     </button>
-                  </div>
-                </div>
-              );
-            }
+                    <div className="h-[0.5px] w-full bg-[var(--border)]" />
 
-            // 2. Collapsible Thinking Trace
-            if (item.kind === 'thinking') {
-              return (
-                <CollapsibleTraceBlock
-                  key={item.id}
-                  label={item.streaming ? 'Reasoning…' : 'Reasoning trace'}
-                  monoMeta={item.streaming ? 'live' : undefined}
-                  statusIcon={
-                    item.streaming ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-primary)]" />
-                    ) : (
-                      <span className="h-2 w-2 rounded-full bg-[var(--text-muted)]" />
-                    )
-                  }
-                >
-                  <p className="whitespace-pre-wrap text-[13.5px] leading-[1.62] text-[var(--text-secondary)]">
-                    {item.text}
-                  </p>
-                </CollapsibleTraceBlock>
-              );
-            }
-
-            // 3. Sub-Agent MCP Delegation Card
-            if (item.kind === 'subagent') {
-              const childSession = item.childSessionId
-                ? sessionsById.get(item.childSessionId)
-                : undefined;
-              const childAgentId =
-                childSession?.agentId ||
-                (typeof item.toolArgs === 'object' &&
-                item.toolArgs &&
-                'agentId' in item.toolArgs
-                  ? String((item.toolArgs as Record<string, unknown>).agentId)
-                  : 'pi');
-
-              return (
-                <div
-                  key={item.id}
-                  className="my-2.5 max-w-[72ch] rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <EngineMark agentId={childAgentId} size={20} />
-                      <div className="min-w-0">
-                        <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                          {childSession?.title || 'Delegated Child Agent Session'}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-secondary)]">
-                          <span className="font-mono text-[11.5px] text-[var(--text-muted)]">
-                            MCP session_start
-                          </span>
-                          {childSession?.branch && (
-                            <span className="inline-flex items-center gap-1 font-mono text-[11.5px]">
-                              <GitBranch className="h-3 w-3" />
-                              {childSession.branch}
-                            </span>
-                          )}
-                          {childSession && (
-                            <RuntimeModeLabel mode={childSession.runtimeMode} compact />
-                          )}
-                        </div>
+                    {processOpen && (
+                      <div className="mt-2 max-h-[320px] space-y-1.5 overflow-y-auto pl-3">
+                        {turn.processItems.map((p) =>
+                          p.kind === 'thinking' ? (
+                            <div
+                              key={p.id}
+                              className="border-l border-[var(--border)] pl-3 text-[12.5px] leading-[1.55] text-[var(--muted-foreground)] whitespace-pre-wrap"
+                            >
+                              {p.text}
+                            </div>
+                          ) : (
+                            <ToolCallLine key={p.id} item={p} />
+                          )
+                        )}
                       </div>
-                    </div>
-
-                    {item.childSessionId && (
-                      <button
-                        type="button"
-                        onClick={() => onJumpToSession(item.childSessionId!)}
-                        className="btn-press inline-flex items-center gap-1 rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                      >
-                        <span>Open Child Session</span>
-                        <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.8} />
-                      </button>
                     )}
                   </div>
-                  {item.text && (
-                    <p className="mt-2 text-[13.5px] leading-[1.58] text-[var(--text-secondary)]">
-                      {item.text}
-                    </p>
-                  )}
-                </div>
-              );
-            }
+                )}
 
-            // 4. Collapsible Tool Call Trace
-            if (item.kind === 'tool_call') {
-              const statusIcon =
-                item.toolStatus === 'running' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-primary)]" />
-                ) : item.toolStatus === 'error' || item.toolStatus === 'denied' ? (
-                  <XCircle className="h-3.5 w-3.5 text-[var(--status-danger)]" />
-                ) : (
-                  <Terminal className="h-3.5 w-3.5 text-[var(--status-success)]" />
-                );
-
-              return (
-                <CollapsibleTraceBlock
-                  key={item.id}
-                  label={item.text || item.toolName || 'Tool execution'}
-                  monoMeta={item.toolName || undefined}
-                  statusIcon={statusIcon}
-                >
-                  {item.toolArgs !== undefined && item.toolArgs !== null && (
-                    <pre className="overflow-x-auto rounded-[6px] bg-[var(--bg-code)] p-2.5 font-mono text-[12px] text-[var(--text-primary)]">
-                      {typeof item.toolArgs === 'string'
-                        ? item.toolArgs
-                        : JSON.stringify(item.toolArgs, null, 2)}
-                    </pre>
-                  )}
-                  {item.toolOutput && (
-                    <pre className="mt-2 overflow-x-auto rounded-[6px] bg-[var(--bg-code)] p-2.5 font-mono text-[12px] text-[var(--text-secondary)]">
-                      {item.toolOutput}
-                    </pre>
-                  )}
-                </CollapsibleTraceBlock>
-              );
-            }
-
-            // 5. Verification / Review Record
-            if (item.kind === 'verification' || item.kind === 'review') {
-              return (
-                <div
-                  key={item.id}
-                  className="my-2.5 max-w-[72ch] rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5"
-                >
-                  <div className="flex items-center gap-2 text-[13.5px] font-medium text-[var(--text-primary)]">
-                    <CheckCircle2
-                      className="h-4 w-4 text-[var(--status-success)]"
-                      strokeWidth={1.8}
+                {/* Unboxed Assistant Markdown Prose */}
+                {turn.replyItems.length > 0 && (
+                  <div>
+                    <MarkdownRenderer
+                      content={combinedReply}
+                      streaming={Boolean(lastReplyItem?.streaming && isRunning)}
                     />
-                    <span>
-                      {item.kind === 'verification'
-                        ? 'Workspace Verification'
-                        : 'Line Review Sent to Agent'}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 whitespace-pre-wrap text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">
-                    {item.text}
-                  </p>
-                </div>
-              );
-            }
 
-            // 6. Error Notice
-            if (item.kind === 'error') {
-              return (
-                <div
-                  key={item.id}
-                  role="alert"
-                  className="my-2.5 max-w-[72ch] rounded-[9px] border border-[var(--status-danger)]/40 bg-[var(--bg-danger-soft)] p-3.5 text-[13.5px] text-[var(--status-danger)]"
-                >
-                  <div className="flex items-center gap-2 font-medium">
-                    <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-                    <span>Execution error</span>
-                  </div>
-                  <p className="mt-1 whitespace-pre-wrap text-[var(--text-primary)]">
-                    {item.text}
-                  </p>
-                </div>
-              );
-            }
-
-            // 7. Unboxed Assistant Markdown Prose
-            return (
-              <article key={item.id} className="group py-0.5">
-                <div className="mb-1.5 flex items-center gap-2">
-                  <EngineMark agentId={session.agentId} size={15} />
-                  <span className="text-[13px] font-semibold text-[var(--text-primary)]">
-                    {agentInfo?.name || session.agentId}
-                  </span>
-                  <span className="text-[12px] text-[var(--text-muted)] tabular-nums">
-                    {formatClockTime(item.createdAt)}
-                  </span>
-                </div>
-
-                <MarkdownRenderer content={item.text} streaming={item.streaming} />
-
-                {!item.streaming && (
-                  <div className="mt-1.5 flex items-center gap-1.5">
-                    <TurnCopyButton text={item.text} />
-                    <button
-                      type="button"
-                      onClick={() => onOpenForkModal(session.id, item.id)}
-                      className="btn-press inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                    >
-                      <GitFork className="h-3 w-3" strokeWidth={1.7} />
-                      <span>Fork / Handoff from here</span>
-                    </button>
+                    {/* Quiet single-line icons below finished reply (matching pipi chat-zh-dark.png) */}
+                    {!(lastReplyItem?.streaming && isRunning) && combinedReply.trim() && (
+                      <div className="mt-2 flex items-center gap-0.5 text-[var(--subtle)]">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(lastReplyItem.id, combinedReply)}
+                          title={tr('Copy reply', '复制回复', lang)}
+                          className="press-feedback flex h-6 w-6 items-center justify-center rounded-[5px] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+                        >
+                          {copiedReplyId === lastReplyItem.id ? (
+                            <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" strokeWidth={1.65} />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenForkModal(session.id, lastReplyItem.id)}
+                          title={tr('Fork / Handoff from here', '从此处分叉或切换引擎', lang)}
+                          className="press-feedback flex h-6 w-6 items-center justify-center rounded-[5px] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+                        >
+                          <GitFork className="h-3.5 w-3.5" strokeWidth={1.65} />
+                        </button>
+                        {session.branch && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenDiffForSession(session.id)}
+                            title={tr('Inspect worktree diff', '查看工作树变更', lang)}
+                            className="press-feedback flex h-6 w-6 items-center justify-center rounded-[5px] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+                          >
+                            <FileDiff className="h-3.5 w-3.5" strokeWidth={1.65} />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
-              </article>
+
+                {/* Sub-agent delegation chips (matching pip-zh-dark.png) */}
+                {turn.subagentItems.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {turn.subagentItems.map((sub) => {
+                      const child = sub.childSessionId
+                        ? sessionsById.get(sub.childSessionId)
+                        : undefined;
+                      const childDone = child?.status === 'idle';
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => sub.childSessionId && onJumpToSession(sub.childSessionId)}
+                          className="press-feedback inline-flex h-8 items-center gap-2 rounded-[8px] border-[0.5px] border-[var(--hairline)] bg-[var(--card)] px-2.5 text-[12px] text-[var(--foreground)] hover:bg-[var(--accent)]"
+                        >
+                          {child ? (
+                            <AgentLogo agentId={child.agentId} size={13} />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-[var(--subtle)]" />
+                          )}
+                          <span className="max-w-[200px] truncate font-medium">
+                            {child?.title || sub.text}
+                          </span>
+                          {child && (
+                            <span className="text-[11px] text-[var(--subtle)]">
+                              {engineDisplayName(child.agentId)}
+                            </span>
+                          )}
+                          <span
+                            className={`text-[11px] ${
+                              childDone ? 'text-[var(--success)]' : 'text-[var(--brand-text)]'
+                            }`}
+                          >
+                            {childDone
+                              ? tr('Done', '已完成', lang)
+                              : tr('Running', '运行中', lang)}
+                          </span>
+                          <ExternalLink className="h-3 w-3 text-[var(--subtle)]" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Verification notices */}
+                {turn.verificationItems.map((v) => (
+                  <div
+                    key={v.id}
+                    className="flex items-center gap-2 rounded-[8px] border-[0.5px] border-[var(--border)] bg-[var(--sunken)] px-3 py-2 text-[12px] text-[var(--muted-foreground)]"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
+                    <span className="truncate">{v.text}</span>
+                  </div>
+                ))}
+
+                {/* Inline Error notices */}
+                {turn.errorItems.map((err) => (
+                  <div
+                    key={err.id}
+                    className="flex items-start gap-2 rounded-[10px] border-[0.5px] border-[var(--destructive)]/30 bg-[var(--destructive)]/8 px-3.5 py-2.5 text-[12.5px] text-[var(--destructive)]"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span className="whitespace-pre-wrap">{err.text}</span>
+                  </div>
+                ))}
+              </div>
             );
           })}
 
-          {/* Session-level Error Banner when status === 'error' or lastError is set */}
-          {(session.status === 'error' || session.lastError) && (
-            <div
-              role="alert"
-              className="max-w-[72ch] rounded-[9px] border border-[var(--status-danger)]/45 bg-[var(--bg-danger-soft)] p-3.5 text-[13.5px] text-[var(--status-danger)]"
-            >
-              <div className="flex items-center gap-2 font-semibold">
-                <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-                <span>Agent session reported an error</span>
-              </div>
-              {session.lastError && (
-                <p className="mt-1 whitespace-pre-wrap text-[var(--text-primary)]">
-                  {session.lastError}
-                </p>
-              )}
+          {/* Pending HITL Approvals */}
+          {pendingApprovals.map((app) => (
+            <ApprovalCard
+              key={app.id}
+              approval={app}
+              lang={lang}
+              onResolve={(decision) => onResolveApproval(session.id, app.id, decision)}
+            />
+          ))}
+
+          {/* Session-level error banner */}
+          {session.status === 'error' && session.lastError && (
+            <div className="flex items-start gap-2 rounded-[10px] border-[0.5px] border-[var(--destructive)]/30 bg-[var(--destructive)]/8 px-3.5 py-2.5 text-[12.5px] text-[var(--destructive)]">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="whitespace-pre-wrap">{session.lastError}</span>
             </div>
           )}
 
-          {/* Inline Human-in-the-Loop Approval Cards */}
-          {pendingApprovals.map((approval) => (
-            <div
-              key={approval.id}
-              role="region"
-              aria-label={`Tool approval required: ${approval.title}`}
-              className="max-w-[72ch] rounded-[10px] border border-[var(--status-warning)]/55 bg-[var(--bg-elevated)] p-4"
-              style={{ boxShadow: 'var(--shadow-card)' }}
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <ShieldAlert
-                    className="h-4 w-4 shrink-0 text-[var(--status-warning)]"
-                    strokeWidth={1.9}
-                  />
-                  <span className="font-display text-[14.5px] font-semibold text-[var(--text-primary)]">
-                    {approval.title}
+          {/* Fixed-height 36px ActivityLine slot with 22px animated Mascot (exact pipi Chat.tsx:185) */}
+          <div className="flex h-9 items-center gap-2.5">
+            {(isRunning || pendingApprovals.length > 0) && (
+              <>
+                <Mascot size={22} coat={mascotCoat} mood={mood} />
+                {activityText && (
+                  <span className="animate-breath text-[12px] text-[var(--muted-foreground)]">
+                    {activityText}
                   </span>
-                </div>
-                <span className="rounded-[5px] bg-[var(--bg-warning-soft)] px-2 py-0.5 font-mono text-[11.5px] font-medium text-[var(--status-warning)]">
-                  {approval.toolName} · {approval.risk} risk
-                </span>
-              </div>
-
-              {approval.description && (
-                <p className="mt-1.5 text-[13.5px] leading-[1.58] text-[var(--text-secondary)]">
-                  {approval.description}
-                </p>
-              )}
-
-              {approval.inputPreview && (
-                <pre className="mt-2.5 overflow-x-auto rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3 font-mono text-[12.5px] text-[var(--text-primary)]">
-                  {approval.inputPreview}
-                </pre>
-              )}
-
-              <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => onResolveApproval(session.id, approval.id, 'deny')}
-                  className="btn-press h-[31px] rounded-[7px] border border-[var(--status-danger)]/40 bg-[var(--bg-danger-soft)] px-3 text-[13px] font-medium text-[var(--status-danger)] hover:border-[var(--status-danger)]"
-                >
-                  Deny
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onResolveApproval(session.id, approval.id, 'allow_session')
-                  }
-                  className="btn-press h-[31px] rounded-[7px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                >
-                  Allow for Session
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onResolveApproval(session.id, approval.id, 'allow')}
-                  className="btn-press h-[31px] rounded-[7px] bg-[var(--accent-primary)] px-3.5 text-[13px] font-medium text-[var(--text-on-accent)] hover:bg-[var(--accent-primary-hover)]"
-                >
-                  Allow Once
-                </button>
-              </div>
-            </div>
-          ))}
+                )}
+              </>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Docked Session Composer */}
-      <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-stage)] px-4 py-3">
-        <div className="mx-auto max-w-[780px]">
-          <Composer
-            draft={draft}
-            onDraftChange={onDraftChange}
-            onSubmit={(text, steer) => onSendMessage(session.id, text, steer)}
-            submitError={sendError}
-            onDismissSubmitError={onDismissSendError}
-            isRunning={isRunning}
-            onStop={(force) => onStopSession(session.id, force)}
-            runtimeMode={session.runtimeMode}
-            onChangeRuntimeMode={onChangeRuntimeMode}
-            voiceActive={voiceActive && isFocusedPane}
-            voiceDevice={voiceDevice}
-            voiceBars={voiceBars}
-            voicePartial={voicePartial}
-            voiceError={isFocusedPane ? voiceError : null}
-            voiceLocale={voiceLocale}
-            onToggleVoiceLocale={onToggleVoiceLocale}
-            onToggleVoice={onToggleVoice}
-            onDismissVoiceError={onDismissVoiceError}
-            onSlashCommand={onSlashCommand}
-          />
-        </div>
+      {/* Scroll-to-latest pill */}
+      {!autoFollow && (
+        <button
+          type="button"
+          onClick={jumpToLatest}
+          className="popup-surface press-feedback absolute bottom-[126px] left-1/2 z-20 flex h-7 -translate-x-1/2 items-center gap-1.5 rounded-full px-3 text-[12px] text-[var(--foreground)]"
+        >
+          <ArrowDown className="h-3.5 w-3.5" />
+          <span>{tr('Jump to latest', '回到最新', lang)}</span>
+        </button>
+      )}
+
+      {/* Docked Floating Composer */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-6 pb-5 pt-2">
+        <Composer
+          lang={lang}
+          draft={draft}
+          onDraftChange={onDraftChange}
+          onSend={(steer) => onSendMessage(session.id, draft, steer)}
+          onStop={(force) => onStopSession(session.id, force)}
+          isRunning={isRunning}
+          sessionLocked
+          agents={agents}
+          selectedAgentId={session.agentId}
+          selectedModelId={session.modelId || ''}
+          selectedEffort={session.effort || 'high'}
+          runtimeMode={session.runtimeMode}
+          sendBehavior={sendBehavior}
+          onChangeSendBehavior={onChangeSendBehavior}
+          onSlashCommand={onSlashCommand}
+          onOpenAgentSettings={onOpenAgentSettings}
+          onForkFromEnginePicker={() => onOpenForkModal(session.id)}
+          voiceActive={voiceActive}
+          voiceDeviceLabel={voiceDeviceLabel}
+          voiceBars={voiceBars}
+          voicePartial={voicePartial}
+          voiceLocale={voiceLocale}
+          voiceError={voiceError}
+          onToggleVoice={onToggleVoice}
+          onToggleVoiceLocale={onToggleVoiceLocale}
+          onDismissVoiceError={onDismissVoiceError}
+        />
       </div>
-    </section>
+    </div>
   );
 }

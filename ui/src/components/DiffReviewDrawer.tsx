@@ -488,13 +488,13 @@ export function DiffReviewDrawer({
                                   >
                                     <span
                                       style={{ backgroundColor: gutterBg }}
-                                      className="w-9 shrink-0 select-none px-1.5 py-0.5 text-right text-[11px] text-[var(--text-secondary)] tabular-nums"
+                                      className="w-9 shrink-0 select-none px-1.5 py-0.5 text-right text-[11px] text-[var(--text-primary)]/85 tabular-nums"
                                     >
                                       {line.oldLine ?? ''}
                                     </span>
                                     <span
                                       style={{ backgroundColor: gutterBg }}
-                                      className="w-9 shrink-0 select-none border-r border-[var(--border-subtle)] px-1.5 py-0.5 text-right text-[11px] text-[var(--text-secondary)] tabular-nums"
+                                      className="w-9 shrink-0 select-none border-r border-[var(--border-subtle)] px-1.5 py-0.5 text-right text-[11px] text-[var(--text-primary)]/85 tabular-nums"
                                     >
                                       {line.newLine ?? ''}
                                     </span>

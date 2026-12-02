@@ -55,32 +55,33 @@
 
 ## Product Tour
 
-### 1. Parallel Git Worktree Split Compare & Live Conflict Radar
-Run **Antigravity (AGY)** and **Pi** side-by-side (`⌘\`) on isolated Git worktree branches (`baton/sess...`) while the titlebar **Conflict Radar** detects overlapping hunks in `src/calc.rs` in real time:
+### 1. Calm Unboxed Conversation in Dark & Light Themes
+Pixel-aligned with `pipi`'s restraint and layout ergonomics — unboxed Markdown prose, auto-folded process traces, inline HITL approvals, borderless inline engine/model pickers, and a floating glass composer:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/chat-dark.png" />
+  <img src="assets/screenshots/chat-light.png" alt="Baton unboxed conversation view in dark and light themes" width="100%" />
+</picture>
+
+### 2. Parallel Git Worktree Split Compare & Live Conflict Radar (`⌘⇧O` / `⌘\`)
+Run **Antigravity (AGY)** and **Pi** side-by-side on isolated Git worktree branches while the contextual **Conflict Radar** stays invisible at rest and alerts immediately when edits overlap:
 
 <p align="center">
   <img src="assets/screenshots/compare-conflict-radar.png" alt="Live AGY and Pi Split Compare with Conflict Radar" width="100%" />
 </p>
 
-### 2. Line-Level Diff Review, Agent Dispatch & Automated Verification
-Inspect per-file `+ins / -del` hunks (`⌘D`), leave inline line-anchored review notes dispatched back to the coding agent, and run automated compiler/test verification (`Verification Passed`) prior to merging:
+### 3. Line-Level Diff Review, Agent Dispatch & Automated Verification (`⌘D`)
+Inspect per-file `+ins / -del` hunks alongside the conversation, click any line to attach contextual review notes sent straight back to the agent, verify, and merge:
 
 <p align="center">
   <img src="assets/screenshots/diff-review-verify.png" alt="Worktree Diff Review and Automated Verification" width="100%" />
 </p>
 
-### 3. Native macOS Voice Dictation (`⌘⇧M`)
-Dictate prompts or steering instructions hands-free via `AVAudioEngine` + `SFSpeechRecognizer` with live hardware device feedback and zero browser permission popups:
+### 4. Floating Settings Sheet, Wallpapers & 14 Mascot Coats (`⌘,`)
+Switch themes, languages (`English / 简体中文`), welcome wallpapers (`⌘U`), 14 cat & dog mascot coats, probed local CLIs, and native macOS microphone dictation (`⌘⇧M`):
 
 <p align="center">
-  <img src="assets/screenshots/voice-dictation.png" alt="Live MacBook Pro Microphone Voice Dictation in Composer" width="100%" />
-</p>
-
-### 4. High-Contrast Paper Light & Obsidian Dark Themes (`⌘⇧L`)
-Engineered to a strict monochrome-first token specification (`WCAG AA >= 4.5:1` contrast across every surface in both **Obsidian Dark** and **Paper Light**):
-
-<p align="center">
-  <img src="assets/screenshots/paper-light.png" alt="Baton Paper Light Workspace and Worktree Diff View" width="100%" />
+  <img src="assets/screenshots/settings.png" alt="Baton Floating Settings Sheet with Appearance, Wallpapers, and 14 Mascot Coats" width="100%" />
 </p>
 
 ---
@@ -102,7 +103,7 @@ Engineered to a strict monochrome-first token specification (`WCAG AA >= 4.5:1` 
 
 ### Option 1: Download macOS App (`Baton.app`)
 
-1. Download **`Baton_0.1.0_macos_arm64.dmg`** (or `.app.zip`) from [**GitHub Releases**](https://github.com/botshen/baton/releases/latest).
+1. Download **`Baton_0.2.0_macos_arm64.dmg`** (or `.app.zip`) from [**GitHub Releases**](https://github.com/botshen/baton/releases/latest).
 2. Open the `.dmg` and drag **`Baton.app`** into **`/Applications`**.
 3. If macOS Gatekeeper prompts on first launch (open-source ad-hoc signature), clear the quarantine attribute once:
    ```bash

@@ -284,6 +284,24 @@ impl DaemonState {
         })
     }
 
+    pub async fn rename_session(&self, session_id: &str, title: String) -> Result<SessionSummary> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("title cannot be empty"));
+        }
+        let mut meta = self
+            .store
+            .get_session_meta(session_id)?
+            .ok_or_else(|| anyhow!("session not found: {session_id}"))?;
+        meta.summary.title = trimmed.to_string();
+        meta.summary.updated_at = now_ms();
+        self.store.update_session_summary(&meta.summary)?;
+        self.publish_event(DaemonEvent::SessionUpsert {
+            session: meta.summary.clone(),
+        });
+        Ok(meta.summary)
+    }
+
     pub async fn create_session(
         self: &Arc<Self>,
         params: CreateSessionParams,

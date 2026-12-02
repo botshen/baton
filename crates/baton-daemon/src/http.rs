@@ -40,7 +40,9 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/api/v1/sessions/compare", post(compare_sessions_handler))
         .route(
             "/api/v1/sessions/:id",
-            get(get_session_handler).delete(delete_session_handler),
+            get(get_session_handler)
+                .patch(rename_session_handler)
+                .delete(delete_session_handler),
         )
         .route("/api/v1/sessions/:id/messages", post(send_message_handler))
         .route("/api/v1/sessions/:id/stop", post(stop_session_handler))
@@ -209,6 +211,21 @@ async fn send_message_handler(
         "turnId": turn_id,
         "item": item
     })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameSessionBody {
+    title: String,
+}
+
+async fn rename_session_handler(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+    Json(body): Json<RenameSessionBody>,
+) -> Result<Json<Value>, ApiError> {
+    let session = state.rename_session(&id, body.title).await.map_err(bad_req)?;
+    Ok(Json(json!({ "ok": true, "session": session })))
 }
 
 #[derive(Debug, Deserialize, Default)]

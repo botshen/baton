@@ -1,490 +1,885 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   ArrowUp,
-  CornerDownLeft,
-  Loader2,
+  Check,
+  ChevronDown,
+  GitBranch,
   Mic,
   MicOff,
-  OctagonX,
+  Search,
+  Settings,
   Square,
-  X,
 } from 'lucide-react';
-import type { RuntimeMode } from '../types/protocol';
-import { RuntimeModeLabel } from './EngineIdentity';
+import { tr, type AppLanguage } from '../lib/i18n';
+import type { SendBehavior } from '../lib/prefs';
+import type { AgentCatalogEntry, RuntimeMode } from '../types/protocol';
+import { AgentLogo, engineDisplayName, runtimeModeInfo } from './EngineIdentity';
 
-export interface SlashCommandItem {
+export interface SlashCommandDef {
+  id: string;
   command: string;
-  label: string;
-  description: string;
+  titleEn: string;
+  titleZh: string;
+  descEn: string;
+  descZh: string;
 }
 
-const SLASH_COMMANDS: SlashCommandItem[] = [
+const SLASH_COMMANDS: SlashCommandDef[] = [
   {
+    id: 'new',
+    command: '/new',
+    titleEn: 'New session',
+    titleZh: '新建会话',
+    descEn: 'Start a fresh session in the current tab',
+    descZh: '在当前标签页开启一个全新会话',
+  },
+  {
+    id: 'compare',
     command: '/compare',
-    label: 'Multi-Agent Compare',
-    description: 'Dispatch prompt to Antigravity (AGY) + Pi in isolated worktrees',
+    titleEn: 'Compare agents',
+    titleZh: '多智能体对比',
+    descEn: 'Dispatch one prompt to AGY + Pi in isolated worktrees',
+    descZh: '将同一需求并发派发给 AGY 与 Pi 并行对比',
   },
   {
+    id: 'fork',
     command: '/fork',
-    label: 'Fork / Handoff Session',
-    description: 'Branch conversation context into another coding engine',
+    titleEn: 'Fork / Handoff',
+    titleZh: '分叉与引擎交接',
+    descEn: 'Branch current conversation to another agent engine',
+    descZh: '保留上下文并切换至另一款编码引擎继续',
   },
   {
+    id: 'diff',
+    command: '/diff',
+    titleEn: 'Worktree Diff',
+    titleZh: '工作树变更评审',
+    descEn: 'Toggle right diff & line-comment review drawer',
+    descZh: '展开或收起右侧 Diff 与行级批注面板',
+  },
+  {
+    id: 'verify',
     command: '/verify',
-    label: 'Run Build & Test Verification',
-    description: 'Execute workspace checks and record stdout/stderr in transcript',
+    titleEn: 'Run verification',
+    titleZh: '运行验证命令',
+    descEn: 'Run build/test checks in the active workspace',
+    descZh: '在当前工作区或工作树执行构建与单测检查',
   },
   {
+    id: 'worktree',
     command: '/worktree',
-    label: 'Inspect Git Worktree Diff',
-    description: 'Open right-hand diff & line-level review drawer',
+    titleEn: 'Toggle Git Worktree',
+    titleZh: '切换 Worktree 隔离',
+    descEn: 'Enable or disable isolated Git branch per session',
+    descZh: '开启或关闭新会话的 Git Worktree 分支隔离',
   },
   {
-    command: '/clear',
-    label: 'New Clean Session',
-    description: 'Open a fresh launchpad tab in the current workspace',
+    id: 'settings',
+    command: '/settings',
+    titleEn: 'Settings',
+    titleZh: '打开设置',
+    descEn: 'Appearance, installed agents, voice & shortcuts',
+    descZh: '外观、智能体管理、麦克风语音与快捷键',
   },
 ];
 
+const EFFORT_LEVELS = [
+  { id: 'low', en: 'Low', zh: 'Low' },
+  { id: 'medium', en: 'Medium', zh: 'Medium' },
+  { id: 'high', en: 'High', zh: 'High' },
+  { id: 'xhigh', en: 'XHigh', zh: 'XHigh' },
+  { id: 'max', en: 'Max', zh: 'Max' },
+];
+
+const RUNTIME_MODES: RuntimeMode[] = [
+  'approval-required',
+  'auto-accept-edits',
+  'full-access',
+];
+
+type OpenPopover = 'agent' | 'model' | 'effort' | 'permission' | 'sendMode' | null;
+
 interface ComposerProps {
+  lang: AppLanguage;
   draft: string;
-  onDraftChange: (next: string) => void;
-  onSubmit: (text: string, steer: boolean) => Promise<boolean | void> | boolean | void;
-  isSubmitting?: boolean;
-  submitError?: string | null;
-  onDismissSubmitError?: () => void;
-  isRunning?: boolean;
-  onStop?: (force: boolean) => void;
-  placeholder?: string;
+  onDraftChange: (val: string) => void;
+  onSend: (steer: boolean) => void;
+  onStop: (force: boolean) => void;
+  isRunning: boolean;
+  isLaunching?: boolean;
+  disabled?: boolean;
+  /** Session-bound mode locks direct engine swap and offers Fork instead */
+  sessionLocked?: boolean;
+  agents: AgentCatalogEntry[];
+  selectedAgentId: string;
+  onSelectAgent?: (agentId: string) => void;
+  selectedModelId: string;
+  onSelectModel?: (modelId: string) => void;
+  selectedEffort: string;
+  onSelectEffort?: (effort: string) => void;
   runtimeMode: RuntimeMode;
   onChangeRuntimeMode?: (mode: RuntimeMode) => void;
+  useWorktree?: boolean;
+  onToggleWorktree?: () => void;
+  showWorktreeToggle?: boolean;
+  sendBehavior: SendBehavior;
+  onChangeSendBehavior: (mode: SendBehavior) => void;
+  onSlashCommand: (cmdId: string) => void;
+  onOpenAgentSettings: () => void;
+  onForkFromEnginePicker?: () => void;
+  // Voice dictation
   voiceActive: boolean;
-  voiceDevice?: string;
+  voiceDeviceLabel: string;
   voiceBars: number[];
   voicePartial: string;
-  voiceError: string | null;
   voiceLocale: 'zh-CN' | 'en-US';
-  onToggleVoiceLocale: () => void;
+  voiceError: string | null;
   onToggleVoice: () => void;
+  onToggleVoiceLocale: () => void;
   onDismissVoiceError: () => void;
-  onSlashCommand?: (cmd: string) => void;
+  launchError?: string | null;
   autoFocus?: boolean;
 }
 
+/**
+ * Pixel-aligned pipi floating composer (`rounded-[22px]`, 92px rest height,
+ * borderless inline Engine | Model | Effort pickers on left, quiet Worktree / Mic /
+ * Shield / circular Send capsule on right).
+ */
 export function Composer({
+  lang,
   draft,
   onDraftChange,
-  onSubmit,
-  isSubmitting = false,
-  submitError = null,
-  onDismissSubmitError,
-  isRunning = false,
+  onSend,
   onStop,
-  placeholder = 'Describe a coding task, paste an error trace, or press ⌘⇧M to dictate…',
+  isRunning,
+  isLaunching = false,
+  disabled = false,
+  sessionLocked = false,
+  agents,
+  selectedAgentId,
+  onSelectAgent,
+  selectedModelId,
+  onSelectModel,
+  selectedEffort,
+  onSelectEffort,
   runtimeMode,
   onChangeRuntimeMode,
+  useWorktree = false,
+  onToggleWorktree,
+  showWorktreeToggle = false,
+  sendBehavior,
+  onChangeSendBehavior,
+  onSlashCommand,
+  onOpenAgentSettings,
+  onForkFromEnginePicker,
   voiceActive,
-  voiceDevice,
+  voiceDeviceLabel,
   voiceBars,
   voicePartial,
-  voiceError,
   voiceLocale,
-  onToggleVoiceLocale,
+  voiceError,
   onToggleVoice,
+  onToggleVoiceLocale,
   onDismissVoiceError,
-  onSlashCommand,
+  launchError,
   autoFocus = false,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [midRunMode, setMidRunMode] = useState<'steer' | 'queue'>('steer');
-  const [selectedSlashIdx, setSelectedSlashIdx] = useState(0);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
+  const [modelQuery, setModelQuery] = useState('');
+  const [showUnavailableAgents, setShowUnavailableAgents] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [stoppingOnce, setStoppingOnce] = useState(false);
 
+  const selectedAgent = useMemo(
+    () => agents.find((a) => a.id === selectedAgentId) ?? agents[0],
+    [agents, selectedAgentId]
+  );
+  const availableAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
+  const unavailableAgents = useMemo(() => agents.filter((a) => !a.available), [agents]);
+
+  const activeModel = useMemo(() => {
+    const models = selectedAgent?.models ?? [];
+    return models.find((m) => m.id === selectedModelId) ?? models[0];
+  }, [selectedAgent, selectedModelId]);
+
+  const filteredModels = useMemo(() => {
+    const models = selectedAgent?.models ?? [];
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.id.toLowerCase().includes(q) ||
+        m.provider.toLowerCase().includes(q)
+    );
+  }, [selectedAgent, modelQuery]);
+
+  // Reset stop state when run stops
+  useEffect(() => {
+    if (!isRunning) setStoppingOnce(false);
+  }, [isRunning]);
+
+  // Auto-focus when requested
   useEffect(() => {
     if (autoFocus) {
       textareaRef.current?.focus();
     }
   }, [autoFocus]);
 
+  // Auto-grow textarea cleanly up to 200px
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 52), 200);
-    el.style.height = `${nextHeight}px`;
+    el.style.height = `${Math.max(30, Math.min(el.scrollHeight, 200))}px`;
   }, [draft]);
 
-  const matchingSlash = useMemo(() => {
-    const trimmed = draft.trimStart();
-    if (!trimmed.startsWith('/') || trimmed.includes(' ') || trimmed.includes('\n')) {
-      return [];
-    }
-    const q = trimmed.toLowerCase();
-    return SLASH_COMMANDS.filter((item) => item.command.startsWith(q));
+  // Close popovers on outside click / Escape
+  useEffect(() => {
+    if (!openPopover) return;
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpenPopover(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenPopover(null);
+        textareaRef.current?.focus();
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openPopover]);
+
+  // Slash command matching (supports `/`, and Chinese IME `、` / `／` just like pipi!)
+  const slashQuery = useMemo(() => {
+    const t = draft.trimStart();
+    if (!/^[\/、／]/.test(t) || t.includes('\n') || t.includes(' ')) return null;
+    return t.slice(1).toLowerCase();
   }, [draft]);
+
+  const matchedSlash = useMemo(() => {
+    if (slashQuery === null) return [];
+    return SLASH_COMMANDS.filter(
+      (cmd) =>
+        cmd.id.includes(slashQuery) ||
+        cmd.titleEn.toLowerCase().includes(slashQuery) ||
+        cmd.titleZh.includes(slashQuery)
+    );
+  }, [slashQuery]);
+
+  const showSlashMenu = slashQuery !== null && matchedSlash.length > 0;
 
   useEffect(() => {
-    setSelectedSlashIdx(0);
-  }, [matchingSlash.length]);
+    setSlashIndex(0);
+  }, [slashQuery]);
 
-  const executeSlash = (cmd: SlashCommandItem) => {
-    onDraftChange('');
-    onSlashCommand?.(cmd.command);
-  };
+  const trimmed = draft.trim();
+  const hasText = trimmed.length > 0;
+  const showStop = isRunning && (!hasText || stoppingOnce);
+  const canSubmit = !disabled && !isLaunching && hasText;
+  const engName = engineDisplayName(selectedAgent?.id ?? selectedAgentId, selectedAgent?.name);
+  const modeMeta = runtimeModeInfo(runtimeMode, lang);
+  const ModeIcon = modeMeta.icon;
 
-  const [sendingLocal, setSendingLocal] = useState(false);
-  const busySubmitting = isSubmitting || sendingLocal;
+  const placeholder = isRunning
+    ? tr(`Steer ${engName}…`, `引导 ${engName}…`, lang)
+    : tr(`Ask ${engName}…`, `问问 ${engName}…`, lang);
 
-  const handleSend = async () => {
-    const text = draft.trim();
-    if (!text || busySubmitting) return;
-    if (matchingSlash.length === 1 && text === matchingSlash[0].command) {
-      executeSlash(matchingSlash[0]);
-      return;
-    }
-    setSendingLocal(true);
-    try {
-      const ok = await onSubmit(text, isRunning ? midRunMode === 'steer' : false);
-      if (ok !== false) {
+  const handleSubmit = (overrideQueue?: boolean) => {
+    if (!canSubmit) return;
+    if (showSlashMenu) {
+      const picked = matchedSlash[slashIndex] ?? matchedSlash[0];
+      if (picked) {
         onDraftChange('');
+        onSlashCommand(picked.id);
+        return;
       }
-    } catch {
-      // Draft preserved on failure per oil-ui-pro interaction-and-state.md
-    } finally {
-      setSendingLocal(false);
     }
+    const steer = isRunning ? (overrideQueue ? false : sendBehavior === 'steer') : false;
+    onSend(steer);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (matchingSlash.length > 0) {
+    // Never intercept while IME composition is active (critical for Chinese input!)
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+
+    if (showSlashMenu) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedSlashIdx((idx) => (idx + 1) % matchingSlash.length);
+        setSlashIndex((i) => (i + 1) % matchedSlash.length);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSelectedSlashIdx((idx) => (idx - 1 + matchingSlash.length) % matchingSlash.length);
+        setSlashIndex((i) => (i - 1 + matchedSlash.length) % matchedSlash.length);
         return;
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
         e.preventDefault();
-        executeSlash(matchingSlash[selectedSlashIdx] || matchingSlash[0]);
+        const picked = matchedSlash[slashIndex] ?? matchedSlash[0];
+        if (picked) {
+          onDraftChange('');
+          onSlashCommand(picked.id);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onDraftChange('');
         return;
       }
     }
 
-    if (e.key === 'Enter' && (!e.shiftKey || e.metaKey || e.ctrlKey)) {
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      void handleSend();
+      handleSubmit(e.metaKey || e.ctrlKey);
     }
   };
 
   return (
-    <div className="relative w-full">
-      {/* Slash Command Menu */}
-      {matchingSlash.length > 0 && (
-        <div
-          role="listbox"
-          aria-label="Slash commands"
-          className="mb-2 overflow-hidden rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5"
-          style={{ boxShadow: 'var(--shadow-floating)' }}
-        >
-          {matchingSlash.map((item, idx) => {
-            const active = idx === selectedSlashIdx;
-            return (
-              <button
-                key={item.command}
-                type="button"
-                role="option"
-                aria-selected={active}
-                onClick={() => executeSlash(item)}
-                className={`flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-2 text-left transition-colors ${
-                  active
-                    ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]/60'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <code className="font-mono text-[12.5px] font-semibold text-[var(--accent-text)]">
-                    {item.command}
-                  </code>
-                  <span className="text-[13px] font-medium text-[var(--text-primary)]">
-                    {item.label}
-                  </span>
-                  <span className="hidden truncate text-[12.5px] text-[var(--text-muted)] sm:inline">
-                    — {item.description}
-                  </span>
-                </div>
-                <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-              </button>
-            );
-          })}
+    <div ref={rootRef} className="pointer-events-auto relative mx-auto w-full max-w-[720px]">
+      {/* Slash Command Popover */}
+      {showSlashMenu && (
+        <div className="popup-surface animate-popup-in absolute bottom-full left-0 right-0 z-40 mb-2 overflow-hidden rounded-[12px] p-1">
+          {matchedSlash.map((cmd, idx) => (
+            <button
+              key={cmd.id}
+              type="button"
+              onMouseEnter={() => setSlashIndex(idx)}
+              onClick={() => {
+                onDraftChange('');
+                onSlashCommand(cmd.id);
+                textareaRef.current?.focus();
+              }}
+              className={`flex w-full items-center justify-between gap-3 rounded-[8px] px-2.5 py-1.5 text-left transition-colors ${
+                idx === slashIndex
+                  ? 'bg-[var(--accent)] text-[var(--foreground)]'
+                  : 'text-[var(--muted-foreground)] hover:bg-[var(--accent)]'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="font-mono text-[12px] font-medium text-[var(--foreground)]">
+                  {cmd.command}
+                </span>
+                <span className="truncate text-[12px] text-[var(--subtle)]">
+                  {lang === 'zh' ? cmd.descZh : cmd.descEn}
+                </span>
+              </div>
+              <span className="shrink-0 text-[11px] text-[var(--subtle)]">
+                {lang === 'zh' ? cmd.titleZh : cmd.titleEn}
+              </span>
+            </button>
+          ))}
         </div>
       )}
 
-      {/* Inline Submit / Launch Error Notice (preserves draft at trigger site) */}
-      {submitError && (
-        <div
-          role="alert"
-          className="mb-2 flex items-center justify-between gap-2 rounded-[8px] border border-[var(--status-danger)]/40 bg-[var(--bg-danger-soft)] px-3 py-2 text-[13px] text-[var(--status-danger)]"
-        >
-          <span className="inline-flex items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-            <span>{submitError}</span>
-          </span>
-          {onDismissSubmitError && (
-            <button
-              type="button"
-              onClick={onDismissSubmitError}
-              aria-label="Dismiss error"
-              className="rounded-[5px] p-1 hover:bg-black/10"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+      {/* Voice Listening Tray (rises cleanly from behind top edge ONLY while dictating) */}
+      {(voiceActive || voiceError || launchError) && (
+        <div className="mx-4 -mb-2 flex items-center justify-between gap-3 rounded-t-[16px] border-[0.5px] border-b-0 border-[var(--hairline)] bg-[var(--card)]/92 px-3.5 py-2 backdrop-blur-xl">
+          {voiceActive ? (
+            <>
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--brand)]" />
+                <span className="shrink-0 text-[12px] font-medium text-[var(--foreground)]">
+                  {tr('Listening…', '正在聆听…', lang)}
+                </span>
+                <span className="truncate text-[11.5px] text-[var(--subtle)]">
+                  {voicePartial || voiceDeviceLabel}
+                </span>
+                <div className="ml-auto flex h-4 shrink-0 items-center gap-[2px]" aria-hidden="true">
+                  {voiceBars.map((val, idx) => (
+                    <span
+                      key={idx}
+                      style={{ height: `${Math.max(20, Math.round(val * 100))}%` }}
+                      className="w-[2px] rounded-full bg-[var(--brand-text)]/80 transition-[height] duration-75"
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onToggleVoiceLocale}
+                  className="rounded-[5px] bg-[var(--muted)] px-1.5 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  {voiceLocale === 'zh-CN' ? '中文' : 'EN'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleVoice}
+                  className="rounded-[6px] bg-[var(--brand)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand-foreground)] hover:opacity-90"
+                >
+                  {tr('Done', '完成', lang)}
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="flex w-full items-center justify-between gap-2 text-[12px] text-[var(--destructive)]">
+              <span className="truncate">{voiceError || launchError}</span>
+              {voiceError && (
+                <button
+                  type="button"
+                  onClick={onDismissVoiceError}
+                  className="shrink-0 text-[11px] text-[var(--subtle)] hover:text-[var(--foreground)]"
+                >
+                  {tr('Dismiss', '关闭', lang)}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
 
-      {/* Inline Voice Error Notice (stays at trigger site per oil-ui-pro rules) */}
-      {voiceError && (
-        <div
-          role="alert"
-          className="mb-2 flex items-center justify-between gap-2 rounded-[8px] border border-[var(--status-danger)]/40 bg-[var(--bg-danger-soft)] px-3 py-2 text-[13px] text-[var(--status-danger)]"
-        >
-          <span className="inline-flex items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-            <span>{voiceError}</span>
-          </span>
-          <button
-            type="button"
-            onClick={onDismissVoiceError}
-            aria-label="Dismiss microphone error"
-            className="rounded-[5px] p-1 hover:bg-black/10"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Main Concentric Composer Container (12px outer -> 7px inner controls) */}
-      <div
-        className={`rounded-[12px] border bg-[var(--bg-elevated)] p-2.5 transition-colors ${
-          voiceActive
-            ? 'border-[var(--accent-primary)]'
-            : 'border-[var(--border-strong)] focus-within:border-[var(--accent-primary)]'
-        }`}
-        style={{ boxShadow: 'var(--shadow-card)' }}
-      >
-        {/* Live Voice Dictation Meter Bar */}
-        {voiceActive && (
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--accent-primary)]/30 bg-[var(--bg-accent-soft)] px-3 py-1.5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="relative flex h-2 w-2 shrink-0">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--accent-primary)] opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--accent-primary)]" />
-              </span>
-              <span className="text-[13px] font-medium text-[var(--text-primary)]">
-                Listening…
-              </span>
-              {voiceDevice && (
-                <span className="hidden truncate font-mono text-[11.5px] text-[var(--text-secondary)] md:inline">
-                  {voiceDevice}
-                </span>
-              )}
-
-              {/* 16-bar Live Audio Waveform */}
-              <div
-                aria-hidden="true"
-                className="flex h-4 items-center gap-[2px] px-1"
-              >
-                {voiceBars.map((val, idx) => (
-                  <span
-                    key={idx}
-                    className="w-[2.5px] rounded-full bg-[var(--accent-primary)] transition-[height] duration-75"
-                    style={{ height: `${Math.max(3, Math.round(val * 16))}px` }}
-                  />
-                ))}
-              </div>
-
-              {voicePartial && (
-                <span className="truncate text-[13px] italic text-[var(--text-secondary)]">
-                  “{voicePartial}”
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onToggleVoiceLocale}
-                className="btn-press rounded-[5px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11.5px] font-medium text-[var(--text-primary)]"
-                title="Switch speech recognition language (Chinese / English)"
-              >
-                {voiceLocale === 'zh-CN' ? '中文 · EN' : 'EN · 中文'}
-              </button>
-              <button
-                type="button"
-                onClick={onToggleVoice}
-                className="btn-press rounded-[5px] bg-[var(--accent-primary)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--text-on-accent)]"
-              >
-                Done
-              </button>
-            </div>
-          </div>
-        )}
-
+      {/* Main Composer Card (exact pipi rounded-[22px] + photographic shadow) */}
+      <div className="composer-surface relative rounded-[22px]">
         <textarea
           ref={textareaRef}
+          rows={1}
           value={draft}
+          disabled={disabled}
           onChange={(e) => onDraftChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          rows={2}
           placeholder={placeholder}
-          aria-label="Prompt composer"
-          className="w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-[1.58] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+          style={{ fontSize: 'var(--font-reading)' }}
+          className="block max-h-[200px] min-h-[46px] w-full resize-none bg-transparent px-4 pb-1 pt-3.5 leading-[1.57] text-[var(--foreground)] placeholder:text-[var(--subtle)] outline-none"
         />
 
-        {/* Bottom Controls Bar */}
-        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
-          {/* Left: Permission Mode + Slash Hint */}
-          <div className="flex items-center gap-2">
-            {onChangeRuntimeMode ? (
+        {/* Compact Bottom Toolbar (exact pipi layout) */}
+        <div className="flex items-center justify-between gap-2 pb-2 pl-2.5 pr-2 pt-1.5">
+          {/* Left: Borderless Inline Engine | Model | Effort Chips */}
+          <div className="flex min-w-0 flex-1 items-center gap-0.5">
+            {/* Engine Picker Trigger */}
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => {
-                  const order: RuntimeMode[] = [
-                    'approval-required',
-                    'auto-accept-edits',
-                    'full-access',
-                  ];
-                  const next = order[(order.indexOf(runtimeMode) + 1) % order.length];
-                  onChangeRuntimeMode(next);
-                }}
-                title="Cycle Runtime Permission Ceiling"
-                className="btn-press inline-flex h-[28px] items-center rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-2.5 hover:border-[var(--border-strong)]"
+                onClick={() =>
+                  setOpenPopover((p) => (p === 'agent' ? null : 'agent'))
+                }
+                title={tr('Switch coding engine', '切换编码智能体', lang)}
+                className="press-feedback flex h-6 items-center gap-1.5 rounded-[6px] px-2 text-[12px] text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
               >
-                <RuntimeModeLabel mode={runtimeMode} compact />
+                <AgentLogo
+                  agentId={selectedAgent?.id ?? selectedAgentId}
+                  size={14}
+                  available={selectedAgent?.available ?? true}
+                />
+                <span className="max-w-[110px] truncate font-medium text-[var(--foreground)]">
+                  {engName}
+                </span>
               </button>
-            ) : (
-              <div className="inline-flex h-[28px] items-center rounded-[7px] bg-[var(--bg-subtle)]/50 px-2.5">
-                <RuntimeModeLabel mode={runtimeMode} compact />
+
+              {openPopover === 'agent' && (
+                <div className="popup-surface animate-popup-in absolute bottom-8 left-0 z-50 w-64 rounded-[12px] p-1">
+                  <div className="px-2 pb-1 pt-1 text-[11px] font-medium text-[var(--subtle)]">
+                    {sessionLocked
+                      ? tr('Session Engine', '当前会话引擎', lang)
+                      : tr('Coding Agents', '选择智能体', lang)}
+                  </div>
+                  <div className="max-h-64 overflow-y-auto">
+                    {availableAgents.map((ag) => {
+                      const isSel = ag.id === selectedAgentId;
+                      return (
+                        <button
+                          key={ag.id}
+                          type="button"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            if (sessionLocked && !isSel && onForkFromEnginePicker) {
+                              onForkFromEnginePicker();
+                            } else if (!sessionLocked && onSelectAgent) {
+                              onSelectAgent(ag.id);
+                            }
+                          }}
+                          className="flex h-8 w-full items-center gap-2 rounded-[7px] px-2 text-left text-[12.5px] text-[var(--foreground)] hover:bg-[var(--accent)]"
+                        >
+                          <AgentLogo agentId={ag.id} size={14} available />
+                          <span className="min-w-0 flex-1 truncate">
+                            {engineDisplayName(ag.id, ag.name)}
+                          </span>
+                          <span className="shrink-0 text-[11px] text-[var(--subtle)]">
+                            {ag.models.length > 0
+                              ? `${ag.models.length}`
+                              : ag.protocol.toUpperCase()}
+                          </span>
+                          <span className="flex w-4 shrink-0 items-center justify-center">
+                            {isSel && <Check className="h-3.5 w-3.5 text-[var(--brand-text)]" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    {unavailableAgents.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setShowUnavailableAgents((v) => !v)}
+                          className="mt-0.5 flex h-7 w-full items-center justify-between rounded-[6px] px-2 text-[11px] text-[var(--subtle)] hover:bg-[var(--accent)] hover:text-[var(--muted-foreground)]"
+                        >
+                          <span>
+                            {lang === 'zh'
+                              ? `${unavailableAgents.length} 个未安装预设`
+                              : `${unavailableAgents.length} not installed`}
+                          </span>
+                          <ChevronDown
+                            className={`h-3 w-3 transition-transform ${
+                              showUnavailableAgents ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                        {showUnavailableAgents &&
+                          unavailableAgents.map((ag) => (
+                            <div
+                              key={ag.id}
+                              className="flex h-7 items-center gap-2 px-2 text-[12px] text-[var(--subtle)] opacity-75"
+                            >
+                              <AgentLogo agentId={ag.id} size={13} available={false} />
+                              <span className="min-w-0 flex-1 truncate">
+                                {engineDisplayName(ag.id, ag.name)}
+                              </span>
+                              <span className="text-[10.5px]">
+                                {tr('Not found', '未安装', lang)}
+                              </span>
+                            </div>
+                          ))}
+                      </>
+                    )}
+                  </div>
+                  <div className="my-1 h-px bg-[var(--border)]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      onOpenAgentSettings();
+                    }}
+                    className="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-[12px] text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    <span>{tr('Manage agents…', '在设置中管理智能体…', lang)}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Subtle 0.5px divider (exact pipi Composer.tsx:1575) */}
+            <div className="mx-0.5 h-3 w-[0.5px] shrink-0 bg-[var(--hairline-hover)]" />
+
+            {/* Model Picker Trigger */}
+            <div className="relative min-w-0">
+              <button
+                type="button"
+                disabled={sessionLocked && !onSelectModel}
+                onClick={() => {
+                  setModelQuery('');
+                  setOpenPopover((p) => (p === 'model' ? null : 'model'));
+                }}
+                title={activeModel?.name || selectedModelId || tr('Select model', '选择模型', lang)}
+                className="press-feedback flex h-6 max-w-[230px] items-center gap-1 rounded-[6px] px-2 text-[12px] text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+              >
+                <span className="truncate">
+                  {activeModel?.name || selectedModelId || tr('Default model', '默认模型', lang)}
+                </span>
+              </button>
+
+              {openPopover === 'model' && (
+                <div className="popup-surface animate-popup-in absolute bottom-8 left-0 z-50 w-72 rounded-[12px] p-1.5">
+                  {(selectedAgent?.models.length ?? 0) > 6 && (
+                    <div className="mb-1.5 flex items-center gap-1.5 rounded-[7px] border-[0.5px] border-[var(--hairline)] bg-[var(--background)]/75 px-2 py-1">
+                      <Search className="h-3.5 w-3.5 text-[var(--subtle)]" />
+                      <input
+                        autoFocus
+                        value={modelQuery}
+                        onChange={(e) => setModelQuery(e.target.value)}
+                        placeholder={tr('Filter models…', '搜索模型…', lang)}
+                        className="w-full bg-transparent text-[12px] text-[var(--foreground)] placeholder:text-[var(--subtle)] outline-none"
+                      />
+                    </div>
+                  )}
+                  <div className="max-h-64 overflow-y-auto">
+                    {filteredModels.map((m) => {
+                      const isSel = m.id === (activeModel?.id ?? selectedModelId);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectModel?.(m.id);
+                            setOpenPopover(null);
+                          }}
+                          className="flex min-h-[30px] w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1 text-left text-[12.5px] text-[var(--foreground)] hover:bg-[var(--accent)]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate">{m.name}</div>
+                            {m.name !== m.id && (
+                              <div className="truncate font-mono text-[10.5px] text-[var(--subtle)]">
+                                {m.id}
+                              </div>
+                            )}
+                          </div>
+                          <span className="flex w-4 shrink-0 items-center justify-center">
+                            {isSel && <Check className="h-3.5 w-3.5 text-[var(--brand-text)]" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {filteredModels.length === 0 && (
+                      <div className="px-2 py-3 text-center text-[12px] text-[var(--subtle)]">
+                        {tr('No matching models', '没有匹配的模型', lang)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Effort / Thinking Level Trigger (only when reasoning supported) */}
+            {(activeModel?.supportsReasoning ?? true) && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenPopover((p) => (p === 'effort' ? null : 'effort'))
+                  }
+                  title={tr('Reasoning effort', '思考深度', lang)}
+                  className="press-feedback flex h-6 items-center rounded-[6px] px-1.5 text-[12px] text-[var(--subtle)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+                >
+                  <span>
+                    {EFFORT_LEVELS.find((e) => e.id === selectedEffort)?.en ?? 'High'}
+                  </span>
+                </button>
+
+                {openPopover === 'effort' && (
+                  <div className="popup-surface animate-popup-in absolute bottom-8 left-0 z-50 w-36 rounded-[10px] p-1">
+                    {EFFORT_LEVELS.map((lvl) => (
+                      <button
+                        key={lvl.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectEffort?.(lvl.id);
+                          setOpenPopover(null);
+                        }}
+                        className="flex h-7 w-full items-center justify-between rounded-[6px] px-2 text-[12px] text-[var(--foreground)] hover:bg-[var(--accent)]"
+                      >
+                        <span>{lvl.en}</span>
+                        {lvl.id === selectedEffort && (
+                          <Check className="h-3.5 w-3.5 text-[var(--brand-text)]" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
-
-            <span className="hidden text-[12px] text-[var(--text-muted)] sm:inline">
-              Type <code className="font-mono text-[11.5px]">/</code> for commands
-            </span>
           </div>
 
-          {/* Right: Mid-run Steer/Queue + Mic Dictation + Stop/Send */}
-          <div className="flex items-center gap-1.5">
-            {isRunning && (
-              <div
-                role="group"
-                aria-label="Mid-run message delivery mode"
-                className="inline-flex h-[28px] items-center rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5 text-[12px]"
+          {/* Right: Quiet Worktree / Voice Mic / Permission Shield / Send Capsule */}
+          <div className="flex shrink-0 items-center gap-1">
+            {showWorktreeToggle && onToggleWorktree && (
+              <button
+                type="button"
+                onClick={onToggleWorktree}
+                title={
+                  useWorktree
+                    ? tr('Git Worktree isolation: ON', 'Git Worktree 分支隔离：已开启', lang)
+                    : tr('Git Worktree isolation: OFF', 'Git Worktree 分支隔离：已关闭', lang)
+                }
+                aria-label={tr('Toggle Git Worktree isolation', '切换 Git Worktree 隔离', lang)}
+                className={`press-feedback flex h-6 w-6 items-center justify-center rounded-[6px] ${
+                  useWorktree
+                    ? 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                    : 'text-[var(--subtle)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]'
+                }`}
               >
-                <button
-                  type="button"
-                  onClick={() => setMidRunMode('steer')}
-                  className={`rounded-[5px] px-2 py-0.5 font-medium transition-colors ${
-                    midRunMode === 'steer'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  Steer
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMidRunMode('queue')}
-                  className={`rounded-[5px] px-2 py-0.5 font-medium transition-colors ${
-                    midRunMode === 'queue'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  Queue
-                </button>
-              </div>
+                <GitBranch className="h-[14px] w-[14px]" strokeWidth={1.7} />
+              </button>
             )}
 
-            {/* Real Microphone Voice Dictation Button */}
+            {/* Native Mac Microphone Voice Button */}
             <button
               type="button"
               onClick={onToggleVoice}
               title={
                 voiceActive
-                  ? 'Stop Microphone Dictation (⌘⇧M)'
-                  : 'Start Microphone Voice Dictation — Chinese & English (⌘⇧M)'
+                  ? tr('Stop voice dictation (⌘⇧M)', '停止语音输入 (⌘⇧M)', lang)
+                  : tr('Voice dictation (⌘⇧M)', '麦克风语音输入 (⌘⇧M)', lang)
               }
-              aria-label={voiceActive ? 'Stop voice dictation' : 'Start voice dictation'}
-              aria-pressed={voiceActive}
-              className={`btn-press inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border px-2.5 text-[12.5px] font-medium ${
+              aria-label={tr('Voice dictation', '麦克风语音输入', lang)}
+              className={`press-feedback flex h-6 w-6 items-center justify-center rounded-[6px] ${
                 voiceActive
-                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--text-on-accent)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                  ? 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                  : 'text-[var(--subtle)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]'
               }`}
             >
               {voiceActive ? (
-                <>
-                  <MicOff className="h-3.5 w-3.5" strokeWidth={1.8} />
-                  <span>Stop Mic</span>
-                </>
+                <MicOff className="h-[14px] w-[14px]" strokeWidth={1.75} />
               ) : (
-                <>
-                  <Mic className="h-3.5 w-3.5" strokeWidth={1.8} />
-                  <span className="hidden sm:inline">Voice</span>
-                  <kbd className="hidden rounded-[4px] bg-[var(--bg-elevated)] px-1 py-0.2 text-[10.5px] text-[var(--text-muted)] md:inline">
-                    ⌘⇧M
-                  </kbd>
-                </>
+                <Mic className="h-[14px] w-[14px]" strokeWidth={1.7} />
               )}
             </button>
 
-            {isRunning && onStop && (
-              <div className="inline-flex items-center gap-1">
+            {/* Permission Shield Popover */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenPopover((p) => (p === 'permission' ? null : 'permission'))
+                }
+                title={modeMeta.label}
+                aria-label={modeMeta.label}
+                className={`press-feedback flex h-6 w-6 items-center justify-center rounded-[6px] hover:bg-[var(--accent)] ${modeMeta.tone}`}
+              >
+                <ModeIcon className="h-[14px] w-[14px]" strokeWidth={1.7} />
+              </button>
+
+              {openPopover === 'permission' && (
+                <div className="popup-surface animate-popup-in absolute bottom-8 right-0 z-50 w-64 rounded-[12px] p-1">
+                  <div className="px-2 pb-1 pt-1 text-[11px] font-medium text-[var(--subtle)]">
+                    {tr('Runtime permission', '运行权限', lang)}
+                  </div>
+                  {RUNTIME_MODES.map((m) => {
+                    const info = runtimeModeInfo(m, lang);
+                    const IconComp = info.icon;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          onChangeRuntimeMode?.(m);
+                          setOpenPopover(null);
+                        }}
+                        className="flex w-full items-start gap-2 rounded-[7px] px-2 py-1.5 text-left hover:bg-[var(--accent)]"
+                      >
+                        <IconComp className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${info.tone}`} />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12.5px] text-[var(--foreground)]">{info.label}</div>
+                          <div className="text-[11px] text-[var(--subtle)]">{info.desc}</div>
+                        </div>
+                        <span className="mt-0.5 flex w-4 shrink-0 items-center justify-center">
+                          {m === runtimeMode && (
+                            <Check className="h-3.5 w-3.5 text-[var(--brand-text)]" />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Send / Stop Circular Action (exact pipi Composer.tsx:1334-1399) */}
+            {showStop ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (stoppingOnce) {
+                    onStop(true);
+                  } else {
+                    setStoppingOnce(true);
+                    onStop(false);
+                  }
+                }}
+                title={
+                  stoppingOnce
+                    ? tr('Click again to force stop', '再次点击强制终止', lang)
+                    : tr('Stop (Esc)', '停止 (Esc)', lang)
+                }
+                aria-label={tr('Stop', '停止', lang)}
+                className={`press-feedback ml-0.5 flex h-7 w-7 items-center justify-center rounded-full ${
+                  stoppingOnce
+                    ? 'bg-[var(--destructive)] text-[var(--destructive-foreground)]'
+                    : 'bg-[var(--foreground)] text-[var(--background)]'
+                }`}
+              >
+                <Square className="h-2.5 w-2.5 fill-current" />
+              </button>
+            ) : isRunning ? (
+              <div className="relative ml-0.5 flex h-7 items-stretch rounded-full bg-[var(--brand)] text-[var(--brand-foreground)]">
                 <button
                   type="button"
-                  onClick={() => onStop(false)}
-                  title="Gracefully stop current turn"
-                  className="btn-press inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  disabled={!canSubmit}
+                  onClick={() => handleSubmit(false)}
+                  title={
+                    sendBehavior === 'queue'
+                      ? tr('Queue follow-up', '排队发送', lang)
+                      : tr('Interrupt & steer', '打断发送', lang)
+                  }
+                  className="press-feedback flex w-7 items-center justify-center rounded-l-full hover:opacity-90"
                 >
-                  <Square className="h-3 w-3 fill-current" />
-                  <span>Stop</span>
+                  <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.2} />
                 </button>
+                <div className="my-1.5 w-px bg-white/25" />
                 <button
                   type="button"
-                  onClick={() => onStop(true)}
-                  title="Force terminate agent process"
-                  aria-label="Force stop agent"
-                  className="btn-press flex h-[30px] w-[30px] items-center justify-center rounded-[7px] border border-[var(--status-danger)]/40 bg-[var(--bg-danger-soft)] text-[var(--status-danger)] hover:border-[var(--status-danger)]"
+                  onClick={() =>
+                    setOpenPopover((p) => (p === 'sendMode' ? null : 'sendMode'))
+                  }
+                  aria-label={tr('Send options', '发送选项', lang)}
+                  className="press-feedback flex w-5 items-center justify-center rounded-r-full hover:opacity-90"
                 >
-                  <OctagonX className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <ChevronDown className="h-3 w-3" strokeWidth={2} />
                 </button>
+
+                {openPopover === 'sendMode' && (
+                  <div className="popup-surface animate-popup-in absolute bottom-9 right-0 z-50 w-56 rounded-[12px] p-1 text-left">
+                    {(
+                      [
+                        {
+                          id: 'steer' as const,
+                          label: tr('Interrupt & send', '打断发送', lang),
+                          hint: tr('Sent at the run’s next step', '在本轮的下一步发送', lang),
+                        },
+                        {
+                          id: 'queue' as const,
+                          label: tr('Queue', '排队发送', lang),
+                          hint: tr('Send after the run finishes', '本轮结束后再发送', lang),
+                        },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onChangeSendBehavior(opt.id);
+                          setOpenPopover(null);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 hover:bg-[var(--accent)]"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] text-[var(--foreground)]">{opt.label}</div>
+                          <div className="text-[11px] text-[var(--subtle)]">{opt.hint}</div>
+                        </div>
+                        {sendBehavior === opt.id && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[var(--brand-text)]" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
+            ) : (
+              <button
+                type="button"
+                disabled={!canSubmit}
+                onClick={() => handleSubmit(false)}
+                title={tr('Send (Enter)', '发送 (Enter)', lang)}
+                aria-label={tr('Send', '发送', lang)}
+                className={`press-feedback ml-0.5 flex h-7 w-7 items-center justify-center rounded-full ${
+                  canSubmit
+                    ? 'bg-[var(--brand)] text-[var(--brand-foreground)] shadow-sm hover:opacity-90'
+                    : 'bg-[var(--muted)] text-[var(--subtle)]'
+                }`}
+              >
+                <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.2} />
+              </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => void handleSend()}
-              disabled={!draft.trim() || busySubmitting}
-              aria-label={isRunning ? `${midRunMode === 'steer' ? 'Steer' : 'Queue'} prompt` : 'Send prompt'}
-              className="btn-press inline-flex h-[30px] items-center gap-1.5 rounded-[7px] bg-[var(--accent-primary)] px-3 text-[12.5px] font-medium text-[var(--text-on-accent)] hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
-            >
-              {busySubmitting ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-                  <span>Starting…</span>
-                </>
-              ) : (
-                <>
-                  <span>{isRunning ? (midRunMode === 'steer' ? 'Steer' : 'Queue') : 'Send'}</span>
-                  <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
-                </>
-              )}
-            </button>
           </div>
         </div>
       </div>

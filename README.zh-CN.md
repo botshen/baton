@@ -55,32 +55,33 @@
 
 ## 界面导览
 
-### 1. 并行 Git Worktree 分屏对比与实时冲突雷达
-在独立 Git Worktree 分支中同屏并行运行 **Antigravity (AGY)** 与 **Pi**（`⌘\`），顶部 **Conflict Radar** 实时检测并高亮 `src/calc.rs` 的行级修改冲突：
+### 1. 极简对话视图与深浅双主题（`⌘,` / `⌘U`）
+对齐 `pipi` 的极简布局与克制色彩：右侧无边框 Markdown 正文、自动折叠的耗时与工具轨迹、内联审批卡片、浮动圆角输入框与 14 款猫狗吉祥物外观：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/chat-dark.png" />
+  <img src="assets/screenshots/chat-light.png" alt="Baton 极简对话界面与无边框 Markdown 排版" width="100%" />
+</picture>
+
+### 2. 并行 Git Worktree 分屏对比与实时冲突雷达（`⌘⇧O` / `⌘\`）
+在独立 Git Worktree 分支中同屏并行运行 **Antigravity (AGY)** 与 **Pi**，顶部 **Conflict Radar** 仅在检测到重叠改动时静默浮现并预警行级冲突：
 
 <p align="center">
   <img src="assets/screenshots/compare-conflict-radar.png" alt="AGY 与 Pi 并行分屏对比及 Conflict Radar 冲突检测" width="100%" />
 </p>
 
-### 2. 行级 Diff 评审、智能体返修与自动化验证
-自动加载 Worktree 代码变更（`⌘D`），在具体代码行挂载评审批注发送给智能体修改，并执行编译与单测门禁验证（`Verification Passed`）：
+### 3. 行级 Diff 评审、智能体返修与自动化验证（`⌘D`）
+右侧抽屉直接审阅工作树变更，点击任意代码行添加批注回传智能体定点修改，并一键运行验证与合并：
 
 <p align="center">
-  <img src="assets/screenshots/diff-review-verify.png" alt="Worktree 行级 Diff 评审与自动化验证通过" width="100%" />
+  <img src="assets/screenshots/diff-review-verify.png" alt="Worktree 行级 Diff 评审与自动化验证" width="100%" />
 </p>
 
-### 3. macOS 原生麦克风语音听写（`⌘⇧M`）
-直接调用系统级麦克风与语音识别引擎，实时展示硬件输入电平并将口述需求无损追加至草稿框：
+### 4. 浮动设置面板、自定义壁纸与 14 款猫狗换装（`⌘,`）
+支持主题/中英语言切换、新对话背景壁纸、14 款猫狗吉祥物换装、本机智能体探测与 Mac 原生麦克风听写（`⌘⇧M`）：
 
 <p align="center">
-  <img src="assets/screenshots/voice-dictation.png" alt="MacBook Pro 原生麦克风实时语音听写" width="100%" />
-</p>
-
-### 4. 高对比度 Paper Light 与 Obsidian Dark 双主题（`⌘⇧L`）
-严格遵循单色优先视觉规范设计，在深色 **Obsidian Dark** 与浅色 **Paper Light** 下全部文本与状态标签均满足 `WCAG AA >= 4.5:1` 对比度标准：
-
-<p align="center">
-  <img src="assets/screenshots/paper-light.png" alt="Baton Paper Light 高对比度浅色主题与 Diff 视图" width="100%" />
+  <img src="assets/screenshots/settings.png" alt="Baton 浮动设置面板：外观、壁纸与 14 款猫狗换装" width="100%" />
 </p>
 
 ---
@@ -102,7 +103,7 @@
 
 ### 方式一：直接下载 macOS 应用（`Baton.app`）
 
-1. 前往 [**GitHub Releases**](https://github.com/botshen/baton/releases/latest) 下载 **`Baton_0.1.0_macos_arm64.dmg`**（或 `.app.zip`）。
+1. 前往 [**GitHub Releases**](https://github.com/botshen/baton/releases/latest) 下载 **`Baton_0.2.0_macos_arm64.dmg`**（或 `.app.zip`）。
 2. 打开 `.dmg` 镜像，将 **`Baton.app`** 拖入 **`/Applications`**（应用程序目录）。
 3. 首次启动开源自签名构建如遇 macOS Gatekeeper 提示，可执行一次隔离属性清理后直接打开：
    ```bash

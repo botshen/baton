@@ -238,6 +238,21 @@ export class BatonDaemonClient {
     return raw;
   }
 
+  async renameSession(sessionId: string, title: string): Promise<SessionSummary> {
+    const raw = await requestJson<SessionSummary | { session: SessionSummary }>(
+      this.baseUrl,
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ title }),
+      }
+    );
+    if (raw && typeof raw === 'object' && 'session' in raw) {
+      return raw.session;
+    }
+    return raw;
+  }
+
   async deleteSession(sessionId: string, cleanupWorktree = true): Promise<void> {
     const qs = cleanupWorktree ? '?cleanupWorktree=true' : '';
     await requestJson(

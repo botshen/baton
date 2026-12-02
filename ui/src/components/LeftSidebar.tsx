@@ -1,361 +1,713 @@
-import { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  ChevronDown,
+  Archive,
   ChevronRight,
   Columns2,
-  FolderGit2,
-  GitBranch,
-  Loader2,
+  Folder,
+  FolderOpen,
+  GitFork,
+  Github,
+  MessageSquare,
+  PanelLeft,
+  Pencil,
   Plus,
-  RefreshCw,
-  ShieldAlert,
+  Settings,
   Trash2,
 } from 'lucide-react';
+import { tr, type AppLanguage } from '../lib/i18n';
+import type { MascotCoatId } from '../lib/prefs';
 import type { AgentCatalogEntry, SessionSummary, WorkspaceEntry } from '../types/protocol';
-import { EngineMark } from './EngineIdentity';
+import { AgentLogo, engineDisplayName, RowStatusMark } from './EngineIdentity';
+import { Mascot } from './Mascot';
 
-interface LeftSidebarProps {
-  agents: AgentCatalogEntry[];
-  probingAgents: boolean;
-  onProbeAgents: () => void;
-  onQuickLaunchAgent: (agentId: string) => void;
-  workspaces: WorkspaceEntry[];
-  sessions: SessionSummary[];
-  activeSessionId: string | null;
-  secondarySessionId: string | null;
-  splitMode: boolean;
-  onNewSession: () => void;
-  onOpenCompareModal: () => void;
-  onSelectSession: (sessionId: string) => void;
-  onDeleteSession: (sessionId: string) => void;
+export const CHAT_WORKSPACE_NAME = '__baton_chat__';
+
+export function isChatWorkspacePath(path: string): boolean {
+  const normalized = path.replace(/\/+$/, '');
+  return normalized.endsWith('/.baton/chat') || normalized === '~/.baton/chat';
 }
 
-function basenameOf(path: string): string {
-  const parts = path.replace(/\/+$/, '').split('/');
-  return parts[parts.length - 1] || path;
+interface LeftSidebarProps {
+  open: boolean;
+  width: number;
+  onWidthChange: (next: number) => void;
+  onResetWidth: () => void;
+  onCollapse: () => void;
+  hasWallpaper: boolean;
+  lang: AppLanguage;
+  mascotCoat: MascotCoatId;
+  agents: AgentCatalogEntry[];
+  workspaces: WorkspaceEntry[];
+  sessions: SessionSummary[];
+  archivedIds: Set<string>;
+  activeSessionId: string | null;
+  activeWorkspacePath: string;
+  collapsedGroups: Record<string, boolean>;
+  collapsedWorkspaces: Record<string, boolean>;
+  onToggleGroup: (groupId: string) => void;
+  onToggleWorkspace: (path: string) => void;
+  onNewSession: (opts?: { workspacePath?: string; newTab?: boolean; chat?: boolean }) => void;
+  onAddWorkspace: () => void;
+  onSelectSession: (sessionId: string, opts?: { newTab?: boolean }) => void;
+  onOpenInSplit: (sessionId: string) => void;
+  onRenameSession: (sessionId: string, newTitle: string) => void;
+  onForkSession: (sessionId: string) => void;
+  onToggleArchiveSession: (sessionId: string) => void;
+  onDeleteSession: (sessionId: string) => void;
+  onOpenSettings: () => void;
+  settingsOpen: boolean;
+}
+
+interface ContextMenuState {
+  sessionId: string;
+  x: number;
+  y: number;
 }
 
 export function LeftSidebar({
+  open,
+  width,
+  onWidthChange,
+  onResetWidth,
+  onCollapse,
+  hasWallpaper,
+  lang,
+  mascotCoat,
   agents,
-  probingAgents,
-  onProbeAgents,
-  onQuickLaunchAgent,
   workspaces,
   sessions,
+  archivedIds,
   activeSessionId,
-  secondarySessionId,
-  splitMode,
+  activeWorkspacePath,
+  collapsedGroups,
+  collapsedWorkspaces,
+  onToggleGroup,
+  onToggleWorkspace,
   onNewSession,
-  onOpenCompareModal,
+  onAddWorkspace,
   onSelectSession,
+  onOpenInSplit,
+  onRenameSession,
+  onForkSession,
+  onToggleArchiveSession,
   onDeleteSession,
+  onOpenSettings,
+  settingsOpen,
 }: LeftSidebarProps) {
-  const [showUnavailablePresets, setShowUnavailablePresets] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [draggingSash, setDraggingSash] = useState(false);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
+  const dragStartRef = useRef<{ x: number; width: number } | null>(null);
 
-  const availableAgents = useMemo(
-    () => agents.filter((a) => a.available),
+  const agentById = useMemo(
+    () => new Map(agents.map((a) => [a.id, a])),
     [agents]
   );
-  const unavailableAgents = useMemo(
-    () => agents.filter((a) => !a.available),
-    [agents]
+
+  // Close context menu on outside click / Escape
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (ctxMenuRef.current && !ctxMenuRef.current.contains(e.target as Node)) {
+        setCtxMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
+
+  // Drag resize sash
+  useEffect(() => {
+    if (!draggingSash) return;
+    const onMove = (e: MouseEvent) => {
+      if (!dragStartRef.current) return;
+      const next = dragStartRef.current.width + (e.clientX - dragStartRef.current.x);
+      if (next < 160) {
+        setDraggingSash(false);
+        dragStartRef.current = null;
+        onCollapse();
+        return;
+      }
+      onWidthChange(Math.max(216, Math.min(380, next)));
+    };
+    const onUp = () => {
+      setDraggingSash(false);
+      dragStartRef.current = null;
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [draggingSash, onCollapse, onWidthChange]);
+
+  const activeSessions = useMemo(
+    () => sessions.filter((s) => !archivedIds.has(s.id)),
+    [sessions, archivedIds]
   );
-  const visibleAgents = showUnavailablePresets ? agents : availableAgents;
+  const archivedSessions = useMemo(
+    () => sessions.filter((s) => archivedIds.has(s.id)),
+    [sessions, archivedIds]
+  );
 
-  const groupedWorkspaces = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        path: string;
-        name: string;
-        branch?: string | null;
-        roots: SessionSummary[];
-        childrenByParent: Map<string, SessionSummary[]>;
-      }
-    >();
+  const projectWorkspaces = useMemo(
+    () => workspaces.filter((w) => !isChatWorkspacePath(w.path)),
+    [workspaces]
+  );
 
-    for (const ws of workspaces) {
-      map.set(ws.path, {
-        path: ws.path,
-        name: ws.name || basenameOf(ws.path),
-        branch: ws.branch,
-        roots: [],
-        childrenByParent: new Map(),
-      });
+  const chatSessions = useMemo(
+    () => activeSessions.filter((s) => isChatWorkspacePath(s.workspacePath)),
+    [activeSessions]
+  );
+
+  const sessionsByWorkspace = useMemo(() => {
+    const map = new Map<string, SessionSummary[]>();
+    for (const s of activeSessions) {
+      if (isChatWorkspacePath(s.workspacePath)) continue;
+      const arr = map.get(s.workspacePath) ?? [];
+      arr.push(s);
+      map.set(s.workspacePath, arr);
     }
+    return map;
+  }, [activeSessions]);
 
-    const sessionIds = new Set(sessions.map((s) => s.id));
-
-    for (const ses of sessions) {
-      let group = map.get(ses.workspacePath);
-      if (!group) {
-        group = {
-          path: ses.workspacePath,
-          name: basenameOf(ses.workspacePath),
-          branch: ses.baseBranch || null,
-          roots: [],
-          childrenByParent: new Map(),
-        };
-        map.set(ses.workspacePath, group);
-      }
-      if (ses.parentSessionId && sessionIds.has(ses.parentSessionId)) {
-        const list = group.childrenByParent.get(ses.parentSessionId) || [];
-        list.push(ses);
-        group.childrenByParent.set(ses.parentSessionId, list);
-      } else {
-        group.roots.push(ses);
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, SessionSummary[]>();
+    for (const s of activeSessions) {
+      if (s.parentSessionId) {
+        const arr = map.get(s.parentSessionId) ?? [];
+        arr.push(s);
+        map.set(s.parentSessionId, arr);
       }
     }
+    return map;
+  }, [activeSessions]);
 
-    for (const g of map.values()) {
-      g.roots.sort((a, b) => b.updatedAt - a.updatedAt);
-      for (const list of g.childrenByParent.values()) {
-        list.sort((a, b) => a.createdAt - b.createdAt);
-      }
+  // All non-child recent sessions sorted by updatedAt desc
+  const recentRoots = useMemo(() => {
+    const idSet = new Set(activeSessions.map((s) => s.id));
+    return [...activeSessions]
+      .filter((s) => !s.parentSessionId || !idSet.has(s.parentSessionId))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [activeSessions]);
+
+  const isEmptyWorkspace =
+    activeSessions.length === 0 && archivedSessions.length === 0 && projectWorkspaces.length <= 1;
+
+  const commitRename = (sessionId: string) => {
+    const next = renameDraft.trim();
+    if (next) {
+      onRenameSession(sessionId, next);
     }
+    setRenamingId(null);
+    setRenameDraft('');
+  };
 
-    return Array.from(map.values());
-  }, [workspaces, sessions]);
-
-  const renderSessionRow = (session: SessionSummary, isChild = false) => {
-    const isPrimary = activeSessionId === session.id;
-    const isSecondary = splitMode && secondarySessionId === session.id;
-    const isSelected = isPrimary || isSecondary;
+  const renderSessionRow = (
+    session: SessionSummary,
+    opts: { indentPx?: number; keyPrefix: string }
+  ) => {
+    const isActive = activeSessionId === session.id;
+    const isEditing = renamingId === session.id;
+    const ag = agentById.get(session.agentId);
+    const available = ag ? ag.available : true;
+    const engName = engineDisplayName(session.agentId, ag?.name);
+    const title = session.title?.trim() || tr('New session', '新会话', lang);
+    const tooltip = `${engName}${session.branch ? ` · ${session.branch}` : ''}`;
 
     return (
       <div
-        key={session.id}
-        className={`group relative flex items-start gap-2 rounded-[7px] px-2 py-1.5 transition-colors ${
-          isChild ? 'ml-4' : ''
-        } ${
-          isSelected
-            ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]'
-            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]/75 hover:text-[var(--text-primary)]'
+        key={`${opts.keyPrefix}:${session.id}`}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setCtxMenu({ sessionId: session.id, x: e.clientX, y: e.clientY });
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            onSelectSession(session.id, { newTab: true });
+          }
+        }}
+        onClick={(e) => {
+          if (isEditing) return;
+          const newTab = e.metaKey || e.ctrlKey;
+          onSelectSession(session.id, { newTab });
+        }}
+        onDoubleClick={() => {
+          setRenamingId(session.id);
+          setRenameDraft(title);
+        }}
+        title={tooltip}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !isEditing) {
+            onSelectSession(session.id, { newTab: e.metaKey || e.ctrlKey });
+          }
+        }}
+        style={{ paddingLeft: opts.indentPx ?? 10 }}
+        className={`group relative flex h-[28px] w-full items-center gap-2 rounded-[6px] pr-2 text-left press-feedback ${
+          isActive
+            ? 'bg-[var(--sidebar-accent)] font-medium text-[var(--sidebar-foreground)]'
+            : 'text-[var(--muted-foreground)] hover:bg-[var(--sidebar-accent)] hover:text-[var(--sidebar-foreground)]'
         }`}
       >
-        {isChild && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute -left-2.5 top-0 h-4 w-2.5 rounded-bl-[5px] border-b border-l border-[var(--border-strong)]"
+        <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+          <AgentLogo agentId={session.agentId} size={14} available={available} />
+        </span>
+
+        {isEditing ? (
+          <input
+            autoFocus
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onClick={(e) => e.stopPropagation()}
+            onBlur={() => commitRename(session.id)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') commitRename(session.id);
+              if (e.key === 'Escape') {
+                setRenamingId(null);
+                setRenameDraft('');
+              }
+            }}
+            className="h-[22px] min-w-0 flex-1 rounded bg-[var(--background)] px-1.5 text-[12.5px] text-[var(--foreground)] outline-none ring-1 ring-[var(--ring)]"
           />
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-[13px] leading-[1.35]">
+            {title}
+          </span>
         )}
 
-        <button
-          type="button"
-          onClick={() => onSelectSession(session.id)}
-          className="flex min-w-0 flex-1 items-start gap-2 text-left"
-        >
-          <div className="mt-0.5 relative">
-            <EngineMark agentId={session.agentId} size={16} />
-            {session.unread && !isSelected && (
-              <span
-                aria-label="Unread activity"
-                className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--accent-primary)]"
-              />
-            )}
-          </div>
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <span
-                className={`truncate text-[13px] leading-[1.35] ${
-                  isSelected || session.unread ? 'font-medium text-[var(--text-primary)]' : ''
-                }`}
-              >
-                {session.title}
-              </span>
-            </div>
-
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
-              {session.branch && (
-                <span className="inline-flex max-w-[138px] items-center gap-1 truncate rounded-[4px] bg-[var(--bg-subtle)] px-1.5 py-0.2 font-mono">
-                  <GitBranch className="h-2.5 w-2.5 shrink-0" strokeWidth={1.7} />
-                  <span className="truncate">{session.branch}</span>
-                </span>
-              )}
-
-              {(session.status === 'running' || session.status === 'starting') && (
-                <span className="inline-flex items-center gap-1 text-[var(--accent-text)]">
-                  <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.9} />
-                  <span>Live</span>
-                </span>
-              )}
-
-              {(session.status === 'waiting_approval' ||
-                session.pendingApprovalCount > 0) && (
-                <span className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--bg-warning-soft)] px-1.5 py-0.2 font-medium text-[var(--status-warning)] tabular-nums">
-                  <ShieldAlert className="h-3 w-3" strokeWidth={1.8} />
-                  <span>
-                    {session.pendingApprovalCount > 0
-                      ? `${session.pendingApprovalCount} Approval`
-                      : 'Approval'}
-                  </span>
-                </span>
-              )}
-
-              {session.status === 'error' && (
-                <span className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--bg-danger-soft)] px-1.5 py-0.2 font-medium text-[var(--status-danger)]">
-                  <AlertCircle className="h-3 w-3" strokeWidth={1.8} />
-                  <span>Error</span>
-                </span>
-              )}
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDeleteSession(session.id);
-          }}
-          title="Archive session"
-          aria-label={`Delete session ${session.title}`}
-          className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--text-muted)] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
-        >
-          <Trash2 className="h-3 w-3" strokeWidth={1.7} />
-        </button>
+        <span className="flex h-5 w-4 shrink-0 items-center justify-center">
+          <RowStatusMark
+            status={session.status}
+            unread={session.unread && !isActive}
+            pendingApprovals={session.pendingApprovalCount}
+          />
+        </span>
       </div>
     );
   };
 
+  if (!open) return null;
+
+  const workspacesCollapsed = Boolean(collapsedGroups.workspaces);
+  const recentsCollapsed = Boolean(collapsedGroups.recents);
+  const archivedCollapsed = collapsedGroups.archived !== false;
+
+  const ctxSession = ctxMenu ? sessions.find((s) => s.id === ctxMenu.sessionId) : null;
+
   return (
     <aside
-      aria-label="Workspace navigation"
-      className="flex h-full w-[260px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none"
+      style={{ width }}
+      className={`relative z-20 flex h-full shrink-0 flex-col border-r border-[var(--sidebar-border)] select-none ${
+        hasWallpaper
+          ? 'bg-[color-mix(in_oklch,var(--sidebar)_66%,transparent)] sidebar-glass'
+          : 'bg-[var(--sidebar)]'
+      }`}
     >
-      {/* Top Creation Actions */}
-      <div className="space-y-1.5 border-b border-[var(--border-subtle)] p-2.5">
+      {/* Top 44px strip: macOS traffic lights sit on the left; ONLY hide-sidebar icon on the right */}
+      <div
+        data-tauri-drag-region
+        className="flex h-[44px] shrink-0 items-center justify-end pr-2.5 pl-[78px]"
+      >
         <button
           type="button"
-          onClick={onNewSession}
-          className="btn-press flex h-[34px] w-full items-center justify-between rounded-[7px] bg-[var(--accent-primary)] px-3 text-[13px] font-medium text-[var(--text-on-accent)] hover:bg-[var(--accent-primary-hover)]"
+          onClick={onCollapse}
+          title={tr('Hide sidebar (⌘B)', '隐藏侧边栏 (⌘B)', lang)}
+          aria-label={tr('Hide sidebar', '隐藏侧边栏', lang)}
+          className="press-feedback flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--muted-foreground)] hover:bg-[var(--sidebar-accent)] hover:text-[var(--sidebar-foreground)]"
         >
-          <span className="inline-flex items-center gap-2">
-            <Plus className="h-4 w-4" strokeWidth={1.9} />
-            <span>New Session</span>
-          </span>
-          <kbd className="rounded-[4px] bg-black/20 px-1.5 py-0.5 text-[11px] text-white/90">
-            ⌘N
-          </kbd>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenCompareModal}
-          className="btn-press flex h-[33px] w-full items-center justify-between rounded-[7px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
-        >
-          <span className="inline-flex items-center gap-2">
-            <Columns2 className="h-3.5 w-3.5 text-[var(--accent-primary)]" strokeWidth={1.8} />
-            <span>Multi-Agent Compare</span>
-          </span>
-          <kbd className="rounded-[4px] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
-            ⌘⇧O
-          </kbd>
+          <PanelLeft className="h-[15px] w-[15px]" strokeWidth={1.65} />
         </button>
       </div>
 
-      {/* Installed Engine Status Strip */}
-      <div className="border-b border-[var(--border-subtle)] px-3 py-2.5">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
-            Installed Engines
-          </span>
-          <button
-            type="button"
-            onClick={onProbeAgents}
-            disabled={probingAgents}
-            title="Re-probe local agent binaries"
-            className="btn-press inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-60"
-          >
-            <RefreshCw
-              className={`h-3 w-3 ${probingAgents ? 'animate-spin text-[var(--accent-primary)]' : ''}`}
-              strokeWidth={1.7}
-            />
-            <span>Probe</span>
-          </button>
-        </div>
+      {/* Primary quiet action row: ✎ 新会话 (exact pipi Sidebar.tsx:2333) */}
+      <div className="shrink-0 px-2 pb-2">
+        <button
+          type="button"
+          onClick={(e) => onNewSession({ newTab: e.metaKey || e.ctrlKey })}
+          onAuxClick={(e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              onNewSession({ newTab: true });
+            }
+          }}
+          title={tr('New session (⌘N)', '新会话 (⌘N)', lang)}
+          className="press-feedback flex h-8 w-full items-center gap-2 rounded-[6px] px-2.5 text-[13px] text-[var(--sidebar-foreground)] hover:bg-[var(--sidebar-accent)]"
+        >
+          <Pencil className="h-[14px] w-[14px] shrink-0 text-[var(--muted-foreground)]" strokeWidth={1.65} />
+          <span className="truncate">{tr('New session', '新会话', lang)}</span>
+        </button>
+      </div>
 
-        <div className="grid grid-cols-2 gap-1">
-          {visibleAgents.map((agent) => (
+      {/* Scrollable Tree: 工作区 + 最近 + 已归档 */}
+      <div className="relative flex-1 overflow-y-auto px-2 pb-2">
+        {/* Workspaces group */}
+        <div className="mb-4">
+          <div className="group flex h-6 items-center justify-between px-2">
             <button
-              key={agent.id}
               type="button"
-              onClick={() => onQuickLaunchAgent(agent.id)}
-              title={`${agent.name} — ${agent.statusText}${agent.version ? ` (v${agent.version})` : ''}`}
-              className="btn-press flex items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/80 px-2 py-1.5 text-left hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+              onClick={() => onToggleGroup('workspaces')}
+              className="flex min-w-0 items-center gap-1 text-[11.5px] font-medium text-[var(--subtle)] transition-colors hover:text-[var(--muted-foreground)]"
             >
-              <EngineMark agentId={agent.id} size={14} />
-              <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[var(--text-primary)]">
-                {agent.id === 'antigravity' ? 'Antigravity' : agent.name.replace(/\s+CLI$/i, '')}
+              <span>{tr('Workspaces', '工作区', lang)}</span>
+              <span className="tabular-nums text-[11px] opacity-80">
+                {projectWorkspaces.length + 1}
               </span>
-              <span
-                aria-label={agent.available ? 'Available' : 'Not detected'}
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  agent.available ? 'bg-[var(--status-success)]' : 'bg-[var(--text-muted)]/50'
+              <ChevronRight
+                className={`h-3 w-3 transition-transform duration-150 ${
+                  workspacesCollapsed ? '' : 'rotate-90'
                 }`}
+                strokeWidth={1.8}
               />
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={onAddWorkspace}
+              title={tr('Add project folder (⌘O)', '添加项目文件夹 (⌘O)', lang)}
+              className="press-feedback flex h-5 w-5 items-center justify-center rounded text-[var(--subtle)] opacity-0 transition-opacity hover:bg-[var(--sidebar-accent)] hover:text-[var(--sidebar-foreground)] group-hover:opacity-100 focus-visible:opacity-100"
+            >
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
+
+          {!workspacesCollapsed && (
+            <div className="mt-1 space-y-0.5">
+              {projectWorkspaces.map((ws) => {
+                const wsSessions = sessionsByWorkspace.get(ws.path) ?? [];
+                const wsRootSessions = wsSessions.filter(
+                  (s) => !s.parentSessionId || !wsSessions.some((p) => p.id === s.parentSessionId)
+                );
+                const wsCollapsed = Boolean(collapsedWorkspaces[ws.path]);
+                const isSelectedWs = activeWorkspacePath === ws.path && !activeSessionId;
+
+                return (
+                  <div key={ws.path} className="space-y-0.5">
+                    <div
+                      className={`group flex h-[28px] items-center gap-1.5 rounded-[6px] px-2.5 press-feedback ${
+                        isSelectedWs
+                          ? 'bg-[var(--sidebar-accent)] text-[var(--sidebar-foreground)]'
+                          : 'text-[var(--muted-foreground)] hover:bg-[var(--sidebar-accent)] hover:text-[var(--sidebar-foreground)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onToggleWorkspace(ws.path)}
+                        title={ws.path}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        {wsCollapsed ? (
+                          <Folder className="h-[14px] w-[14px] shrink-0 text-[var(--subtle)]" strokeWidth={1.6} />
+                        ) : (
+                          <FolderOpen className="h-[14px] w-[14px] shrink-0 text-[var(--subtle)]" strokeWidth={1.6} />
+                        )}
+                        <span className="truncate text-[13px]">{ws.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNewSession({ workspacePath: ws.path, newTab: e.metaKey || e.ctrlKey });
+                        }}
+                        title={tr(`New session in ${ws.name}`, `在 ${ws.name} 新建会话`, lang)}
+                        className="press-feedback flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--subtle)] opacity-0 hover:bg-[var(--accent)] hover:text-[var(--foreground)] group-hover:opacity-100 focus-visible:opacity-100"
+                      >
+                        <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      </button>
+                    </div>
+
+                    {!wsCollapsed && wsRootSessions.length > 0 && (
+                      <div className="space-y-0.5">
+                        {wsRootSessions.map((sess) => {
+                          const kids = childrenByParent.get(sess.id) ?? [];
+                          return (
+                            <React.Fragment key={`ws:${sess.id}`}>
+                              {renderSessionRow(sess, { indentPx: 24, keyPrefix: 'ws' })}
+                              {kids.map((kid) =>
+                                renderSessionRow(kid, { indentPx: 38, keyPrefix: 'ws-kid' })
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Built-in 闲聊 (Chat without git repo — exact pipi habit) */}
+              <div className="space-y-0.5">
+                <div
+                  className={`group flex h-[28px] items-center gap-1.5 rounded-[6px] px-2.5 press-feedback ${
+                    isChatWorkspacePath(activeWorkspacePath) && !activeSessionId
+                      ? 'bg-[var(--sidebar-accent)] text-[var(--sidebar-foreground)]'
+                      : 'text-[var(--muted-foreground)] hover:bg-[var(--sidebar-accent)] hover:text-[var(--sidebar-foreground)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onNewSession({ chat: true })}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
+                    <MessageSquare className="h-[14px] w-[14px] shrink-0 text-[var(--subtle)]" strokeWidth={1.6} />
+                    <span className="truncate text-[13px]">{tr('Chat', '闲聊', lang)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onNewSession({ chat: true, newTab: e.metaKey || e.ctrlKey });
+                    }}
+                    title={tr('New chat', '新建闲聊', lang)}
+                    className="press-feedback flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--subtle)] opacity-0 hover:bg-[var(--accent)] hover:text-[var(--foreground)] group-hover:opacity-100 focus-visible:opacity-100"
+                  >
+                    <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  </button>
+                </div>
+                {chatSessions.length > 0 && (
+                  <div className="space-y-0.5">
+                    {chatSessions.map((sess) =>
+                      renderSessionRow(sess, { indentPx: 24, keyPrefix: 'chat' })
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
-        {unavailableAgents.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setShowUnavailablePresets((v) => !v)}
-            className="mt-1.5 inline-flex w-full items-center justify-between rounded-[5px] px-1.5 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-          >
-            <span>
-              {showUnavailablePresets
-                ? 'Hide unconfigured ACP presets'
-                : `+ ${unavailableAgents.length} more ACP preset${unavailableAgents.length > 1 ? 's' : ''}`}
-            </span>
-            {showUnavailablePresets ? (
-              <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
-            ) : (
-              <ChevronRight className="h-3 w-3 text-[var(--text-muted)]" />
-            )}
-          </button>
-        )}
-      </div>
-
-      {/* Workspaces & Session Tree */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5 space-y-3.5">
-        {groupedWorkspaces.map((group) => (
-          <section key={group.path} aria-label={`Workspace ${group.name}`}>
-            <div className="mb-1 flex items-center justify-between px-1.5">
-              <span className="inline-flex min-w-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-secondary)]">
-                <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" strokeWidth={1.7} />
-                <span className="truncate">{group.name}</span>
-              </span>
-              {group.branch && (
-                <span className="font-mono text-[11.5px] text-[var(--text-muted)]">
-                  {group.branch}
-                </span>
-              )}
+        {/* Recent group (最近) */}
+        {recentRoots.length > 0 && (
+          <div className="mb-4">
+            <div className="group flex h-6 items-center justify-between px-2">
+              <button
+                type="button"
+                onClick={() => onToggleGroup('recents')}
+                className="flex items-center gap-1 text-[11.5px] font-medium text-[var(--subtle)] transition-colors hover:text-[var(--muted-foreground)]"
+              >
+                <span>{tr('Recent', '最近', lang)}</span>
+                {recentsCollapsed && (
+                  <ChevronRight className="h-3 w-3" strokeWidth={1.8} />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => onNewSession()}
+                title={tr('New session (⌘N)', '新会话 (⌘N)', lang)}
+                className="press-feedback flex h-5 w-5 items-center justify-center rounded text-[var(--subtle)] opacity-0 transition-opacity hover:bg-[var(--sidebar-accent)] hover:text-[var(--sidebar-foreground)] group-hover:opacity-100 focus-visible:opacity-100"
+              >
+                <Pencil className="h-3 w-3" strokeWidth={1.7} />
+              </button>
             </div>
 
-            {group.roots.length === 0 ? (
-              <p className="px-2 py-1.5 text-[12.5px] text-[var(--text-muted)]">
-                No active sessions in {group.name}
-              </p>
-            ) : (
-              <div className="space-y-0.5">
-                {group.roots.map((root) => {
-                  const children = group.childrenByParent.get(root.id) || [];
+            {!recentsCollapsed && (
+              <div className="mt-1 space-y-0.5">
+                {recentRoots.map((sess) => {
+                  const kids = childrenByParent.get(sess.id) ?? [];
                   return (
-                    <div key={root.id} className="space-y-0.5">
-                      {renderSessionRow(root, false)}
-                      {children.map((child) => renderSessionRow(child, true))}
-                    </div>
+                    <React.Fragment key={`rec:${sess.id}`}>
+                      {renderSessionRow(sess, { indentPx: 10, keyPrefix: 'rec' })}
+                      {kids.map((kid) =>
+                        renderSessionRow(kid, { indentPx: 24, keyPrefix: 'rec-kid' })
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </div>
             )}
-          </section>
-        ))}
+          </div>
+        )}
+
+        {/* Archived group (only shown when archived sessions exist) */}
+        {archivedSessions.length > 0 && (
+          <div className="mb-2">
+            <div className="flex h-6 items-center justify-between px-2">
+              <button
+                type="button"
+                onClick={() => onToggleGroup('archived')}
+                className="flex items-center gap-1 text-[11.5px] font-medium text-[var(--subtle)] transition-colors hover:text-[var(--muted-foreground)]"
+              >
+                <span>{tr('Archived', '已归档', lang)}</span>
+                <span className="tabular-nums text-[11px] opacity-80">
+                  {archivedSessions.length}
+                </span>
+                <ChevronRight
+                  className={`h-3 w-3 transition-transform duration-150 ${
+                    archivedCollapsed ? '' : 'rotate-90'
+                  }`}
+                  strokeWidth={1.8}
+                />
+              </button>
+            </div>
+            {!archivedCollapsed && (
+              <div className="mt-1 space-y-0.5 opacity-75">
+                {archivedSessions.map((sess) =>
+                  renderSessionRow(sess, { indentPx: 10, keyPrefix: 'arch' })
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Quiet empty single-folder mascot (exact pipi Sidebar.tsx:2262) */}
+        {isEmptyWorkspace && (
+          <div className="pointer-events-none flex flex-col items-center justify-center gap-2.5 px-6 pt-16 text-center opacity-80">
+            <Mascot size={40} coat={mascotCoat} mood="sleep" still />
+            <span className="text-[12px] text-[var(--subtle)]">
+              {tr('No sessions here yet.', '此文件夹暂无会话。', lang)}
+            </span>
+          </div>
+        )}
       </div>
+
+      {/* Sidebar Footer: quiet Settings gear (left) & GitHub link (right) */}
+      <div className="shrink-0 px-2.5 py-2">
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title={tr('Settings (⌘,)', '设置 (⌘,)', lang)}
+            aria-label={tr('Settings', '设置', lang)}
+            className={`press-feedback flex h-7 w-7 items-center justify-center rounded-[6px] ${
+              settingsOpen
+                ? 'bg-[var(--sidebar-accent)] text-[var(--sidebar-foreground)]'
+                : 'text-[var(--muted-foreground)] hover:bg-[var(--sidebar-accent)] hover:text-[var(--sidebar-foreground)]'
+            }`}
+          >
+            <Settings className="h-[15px] w-[15px]" strokeWidth={1.65} />
+          </button>
+
+          <a
+            href="https://github.com/botshen/baton"
+            target="_blank"
+            rel="noreferrer"
+            title={tr('Baton on GitHub', 'GitHub 上的 Baton', lang)}
+            aria-label="GitHub"
+            className="press-feedback flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--muted-foreground)] hover:bg-[var(--sidebar-accent)] hover:text-[var(--sidebar-foreground)]"
+          >
+            <Github className="h-[15px] w-[15px]" strokeWidth={1.65} />
+          </a>
+        </div>
+      </div>
+
+      {/* Drag-to-resize sidebar sash */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          dragStartRef.current = { x: e.clientX, width };
+          setDraggingSash(true);
+        }}
+        onDoubleClick={onResetWidth}
+        className="group absolute inset-y-0 -right-1 z-30 w-2 cursor-col-resize"
+      >
+        <div
+          className={`mx-auto h-full w-[1.5px] transition-opacity duration-150 ${
+            draggingSash
+              ? 'bg-[var(--brand)]/50 opacity-100'
+              : 'bg-[var(--foreground)]/15 opacity-0 group-hover:opacity-100'
+          }`}
+        />
+      </div>
+
+      {/* Session Context Menu */}
+      {ctxMenu && ctxSession && (
+        <div
+          ref={ctxMenuRef}
+          style={{
+            left: Math.min(ctxMenu.x, window.innerWidth - 210),
+            top: Math.min(ctxMenu.y, window.innerHeight - 220),
+          }}
+          className="popup-surface animate-popup-in fixed z-50 w-48 rounded-[10px] p-1 text-[12.5px]"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              onSelectSession(ctxSession.id, { newTab: true });
+              setCtxMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-[var(--foreground)] hover:bg-[var(--accent)]"
+          >
+            <Plus className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <span>{tr('Open in New Tab', '在新标签页中打开', lang)}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onOpenInSplit(ctxSession.id);
+              setCtxMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-[var(--foreground)] hover:bg-[var(--accent)]"
+          >
+            <Columns2 className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <span>{tr('Open in Split View', '在分屏中打开', lang)}</span>
+          </button>
+          <div className="my-1 h-px bg-[var(--border)]" />
+          <button
+            type="button"
+            onClick={() => {
+              setRenamingId(ctxSession.id);
+              setRenameDraft(ctxSession.title || tr('New session', '新会话', lang));
+              setCtxMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-[var(--foreground)] hover:bg-[var(--accent)]"
+          >
+            <Pencil className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <span>{tr('Rename', '重命名', lang)}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onForkSession(ctxSession.id);
+              setCtxMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-[var(--foreground)] hover:bg-[var(--accent)]"
+          >
+            <GitFork className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <span>{tr('Fork / Handoff…', '分叉 / 切换引擎…', lang)}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onToggleArchiveSession(ctxSession.id);
+              setCtxMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-[var(--foreground)] hover:bg-[var(--accent)]"
+          >
+            <Archive className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <span>
+              {archivedIds.has(ctxSession.id)
+                ? tr('Unarchive', '取消归档', lang)
+                : tr('Archive', '归档', lang)}
+            </span>
+          </button>
+          <div className="my-1 h-px bg-[var(--border)]" />
+          <button
+            type="button"
+            onClick={() => {
+              onDeleteSession(ctxSession.id);
+              setCtxMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-[var(--destructive)] hover:bg-[var(--accent)]"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>{tr('Delete', '删除会话', lang)}</span>
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

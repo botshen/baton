@@ -1,73 +1,226 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  AlertCircle,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Columns2,
-  CornerDownLeft,
-  GitBranch,
-  GitFork,
-  Loader2,
-  Search,
-  X,
-} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Columns2, GitBranch, GitFork, Search, X } from 'lucide-react';
+import { tr, type AppLanguage } from '../lib/i18n';
 import type {
   AgentCatalogEntry,
   CompareTarget,
   RuntimeMode,
   SessionSummary,
+  WorkspaceEntry,
 } from '../types/protocol';
-import { EngineMark } from './EngineIdentity';
+import { AgentLogo, engineDisplayName } from './EngineIdentity';
 
-/* ── 1. Multi-Agent Compare Modal (⌘⇧O) ──────────────────────────────────── */
+export interface PaletteCommand {
+  id: string;
+  label: string;
+  group: string;
+  shortcut?: string;
+  onExecute: () => void;
+}
 
-interface CompareModalProps {
+export function CommandPaletteModal({
+  open,
+  lang,
+  commands,
+  sessions,
+  onSelectSession,
+  onClose,
+}: {
   open: boolean;
-  agents: AgentCatalogEntry[];
-  defaultWorkspacePath: string;
+  lang: AppLanguage;
+  commands: PaletteCommand[];
+  sessions: SessionSummary[];
+  onSelectSession: (sessionId: string) => void;
   onClose: () => void;
-  onDispatchCompare: (params: {
-    prompt: string;
-    workspacePath: string;
-    targets: CompareTarget[];
-    useWorktree: boolean;
-  }) => Promise<void>;
+}) {
+  const [query, setQuery] = useState('');
+  const [selectedIdx, setSelectedIdx] = useState(0);
+
+  useEffect(() => {
+    if (open) {
+      setQuery('');
+      setSelectedIdx(0);
+    }
+  }, [open]);
+
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const out: Array<{
+      id: string;
+      label: string;
+      meta?: string;
+      shortcut?: string;
+      agentId?: string;
+      run: () => void;
+    }> = [];
+
+    for (const cmd of commands) {
+      if (!q || cmd.label.toLowerCase().includes(q) || cmd.group.toLowerCase().includes(q)) {
+        out.push({
+          id: `cmd:${cmd.id}`,
+          label: cmd.label,
+          meta: cmd.group,
+          shortcut: cmd.shortcut,
+          run: () => {
+            cmd.onExecute();
+            onClose();
+          },
+        });
+      }
+    }
+
+    for (const s of sessions) {
+      const title = s.title || tr('New session', '新会话', lang);
+      if (
+        !q ||
+        title.toLowerCase().includes(q) ||
+        s.agentId.toLowerCase().includes(q) ||
+        (s.branch || '').toLowerCase().includes(q)
+      ) {
+        out.push({
+          id: `sess:${s.id}`,
+          label: title,
+          meta: engineDisplayName(s.agentId),
+          agentId: s.agentId,
+          run: () => {
+            onSelectSession(s.id);
+            onClose();
+          },
+        });
+      }
+    }
+    return out;
+  }, [commands, sessions, query, lang, onSelectSession, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedIdx((i) => (items.length ? (i + 1) % items.length : 0));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedIdx((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
+      } else if (e.key === 'Enter' && items[selectedIdx]) {
+        e.preventDefault();
+        items[selectedIdx].run();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, items, selectedIdx, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-start justify-center bg-[var(--scrim)] pt-[14vh]"
+    >
+      <div className="popup-surface animate-popup-in w-[min(560px,calc(100vw-32px))] overflow-hidden rounded-[14px]">
+        <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-3.5 py-2.5">
+          <Search className="h-4 w-4 text-[var(--subtle)]" />
+          <input
+            autoFocus
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIdx(0);
+            }}
+            placeholder={tr('Search sessions or commands…', '搜索会话或命令…', lang)}
+            className="w-full bg-transparent text-[13.5px] text-[var(--foreground)] placeholder:text-[var(--subtle)] outline-none"
+          />
+          <kbd className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--subtle)]">
+            ESC
+          </kbd>
+        </div>
+
+        <div className="max-h-[360px] overflow-y-auto p-1.5">
+          {items.map((item, idx) => (
+            <button
+              key={item.id}
+              type="button"
+              onMouseEnter={() => setSelectedIdx(idx)}
+              onClick={item.run}
+              className={`flex h-9 w-full items-center justify-between gap-3 rounded-[8px] px-2.5 text-left text-[13px] ${
+                idx === selectedIdx
+                  ? 'bg-[var(--accent)] text-[var(--foreground)]'
+                  : 'text-[var(--muted-foreground)] hover:bg-[var(--accent)]'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                {item.agentId && <AgentLogo agentId={item.agentId} size={14} />}
+                <span className="truncate text-[var(--foreground)]">{item.label}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {item.meta && (
+                  <span className="text-[11px] text-[var(--subtle)]">{item.meta}</span>
+                )}
+                {item.shortcut && (
+                  <kbd className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--muted-foreground)]">
+                    {item.shortcut}
+                  </kbd>
+                )}
+              </div>
+            </button>
+          ))}
+          {items.length === 0 && (
+            <div className="py-8 text-center text-[12.5px] text-[var(--subtle)]">
+              {tr('No matching commands or sessions', '未找到匹配的命令或会话', lang)}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function MultiAgentCompareModal({
   open,
+  lang,
   agents,
-  defaultWorkspacePath,
+  workspaces,
+  defaultWorkspace,
+  onDispatch,
   onClose,
-  onDispatchCompare,
-}: CompareModalProps) {
-  const [selectedIds, setSelectedIds] = useState<string[]>(['antigravity', 'pi']);
-  const [workspacePath, setWorkspacePath] = useState(defaultWorkspacePath);
-  const [useWorktree, setUseWorktree] = useState(true);
-  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>('auto-accept-edits');
+}: {
+  open: boolean;
+  lang: AppLanguage;
+  agents: AgentCatalogEntry[];
+  workspaces: WorkspaceEntry[];
+  defaultWorkspace: string;
+  onDispatch: (req: {
+    prompt: string;
+    workspacePath: string;
+    targets: CompareTarget[];
+    useWorktree: boolean;
+  }) => Promise<void> | void;
+  onClose: () => void;
+}) {
+  const available = useMemo(() => agents.filter((a) => a.available), [agents]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [workspacePath, setWorkspacePath] = useState(defaultWorkspace);
   const [prompt, setPrompt] = useState('');
+  const [useWorktree, setUseWorktree] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [showUnavailablePresets, setShowUnavailablePresets] = useState(false);
-
-  const availableAgents = useMemo(
-    () => agents.filter((a) => a.available),
-    [agents]
-  );
-  const unavailableAgents = useMemo(
-    () => agents.filter((a) => !a.available),
-    [agents]
-  );
-  const visibleAgents = showUnavailablePresets ? agents : availableAgents;
-
-  useEffect(() => {
-    setWorkspacePath(defaultWorkspacePath);
-  }, [defaultWorkspacePath]);
 
   useEffect(() => {
     if (!open) return;
-    setErrorMsg(null);
+    setWorkspacePath(defaultWorkspace);
+    const defaults = available
+      .filter((a) => a.id === 'antigravity' || a.id === 'pi')
+      .map((a) => a.id);
+    setSelectedIds(defaults.length >= 2 ? defaults : available.slice(0, 2).map((a) => a.id));
+    setSubmitting(false);
+  }, [open, available, defaultWorkspace]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -77,39 +230,33 @@ export function MultiAgentCompareModal({
 
   if (!open) return null;
 
-  const toggleEngine = (id: string) => {
+  const toggleId = (id: string) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (selectedIds.length < 2 || !prompt.trim()) return;
+  const handleRun = async () => {
+    if (!prompt.trim() || selectedIds.length < 2 || submitting) return;
     setSubmitting(true);
-    setErrorMsg(null);
     try {
-      const targets: CompareTarget[] = selectedIds.map((id) => {
-        const ag = agents.find((a) => a.id === id);
+      const targets: CompareTarget[] = selectedIds.map((agentId) => {
+        const ag = agents.find((a) => a.id === agentId);
         return {
-          agentId: id,
+          agentId,
           modelId: ag?.models[0]?.id,
           effort: 'high',
-          runtimeMode,
+          runtimeMode: 'approval-required' as RuntimeMode,
         };
       });
-      await onDispatchCompare({
+      await onDispatch({
         prompt: prompt.trim(),
-        workspacePath: workspacePath.trim() || '/Users/bot/code/baton',
+        workspacePath,
         targets,
         useWorktree,
       });
       setPrompt('');
       onClose();
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to start parallel compare sessions'
-      );
     } finally {
       setSubmitting(false);
     }
@@ -117,530 +264,260 @@ export function MultiAgentCompareModal({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Multi-Agent Compare"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)] p-4"
     >
-      {/* 3-section modal per oil-ui-pro layout-surfaces.md */}
-      <form
-        onSubmit={handleSubmit}
-        className="flex max-h-[88vh] w-full max-w-[620px] flex-col overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-        style={{ boxShadow: 'var(--shadow-floating)' }}
-      >
-        {/* 1. Fixed Header */}
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <Columns2 className="h-4 w-4 text-[var(--accent-primary)]" strokeWidth={1.8} />
-            <h2 className="font-display text-[16px] font-semibold text-[var(--text-primary)]">
-              Multi-Agent Compare
-            </h2>
+      <div className="popup-surface animate-popup-in w-[min(560px,calc(100vw-32px))] rounded-[16px] p-5">
+        <div className="mb-4 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Columns2 className="h-4 w-4 text-[var(--muted-foreground)]" />
+            <h3 className="text-[15px] font-semibold text-[var(--foreground)]">
+              {tr('Compare Multiple Agents', '多智能体并行对比', lang)}
+            </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close modal"
-            className="rounded-[6px] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+            className="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--subtle)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* 2. Scrollable Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
-          {errorMsg && (
-            <div
-              role="alert"
-              className="flex items-center gap-2 rounded-[8px] border border-[var(--status-danger)]/40 bg-[var(--bg-danger-soft)] px-3 py-2 text-[13px] text-[var(--status-danger)]"
-            >
-              <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
+        <div className="space-y-4">
           <div>
-            <div className="mb-2 flex items-center justify-between">
-              <label className="block text-[13px] font-medium text-[var(--text-primary)]">
-                Select 2 or more coding engines to run in parallel
-              </label>
-              {unavailableAgents.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowUnavailablePresets((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  {showUnavailablePresets ? (
-                    <ChevronDown className="h-3 w-3" />
-                  ) : (
-                    <ChevronRight className="h-3 w-3" />
-                  )}
-                  <span>
-                    {showUnavailablePresets
-                      ? 'Hide presets'
-                      : `+ ${unavailableAgents.length} ACP presets`}
-                  </span>
-                </button>
-              )}
+            <div className="mb-1.5 text-[12px] text-[var(--subtle)]">
+              {tr('Select 2 or more installed engines', '选择 2 个及以上已安装引擎', lang)}
             </div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {visibleAgents.map((engine) => {
-                const checked = selectedIds.includes(engine.id);
+            <div className="flex flex-wrap gap-1.5">
+              {available.map((ag) => {
+                const active = selectedIds.includes(ag.id);
                 return (
                   <button
-                    key={engine.id}
+                    key={ag.id}
                     type="button"
-                    onClick={() => toggleEngine(engine.id)}
-                    className={`btn-press flex items-center justify-between gap-2 rounded-[8px] border p-2.5 text-left ${
-                      checked
-                        ? 'border-[var(--accent-primary)] bg-[var(--bg-accent-soft)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-stage)] hover:border-[var(--border-strong)]'
+                    onClick={() => toggleId(ag.id)}
+                    className={`press-feedback inline-flex h-8 items-center gap-2 rounded-[8px] border px-2.5 text-[12.5px] ${
+                      active
+                        ? 'border-[var(--brand)] bg-[var(--brand-soft)] font-medium text-[var(--foreground)]'
+                        : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                     }`}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <EngineMark agentId={engine.id} size={18} />
-                      <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                        {engine.id === 'antigravity' ? 'Antigravity' : engine.name}
-                      </span>
-                    </span>
-                    {checked && (
-                      <Check
-                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]"
-                        strokeWidth={2.2}
-                      />
-                    )}
+                    <AgentLogo agentId={ag.id} size={14} available />
+                    <span>{engineDisplayName(ag.id, ag.name)}</span>
+                    {active && <Check className="h-3.5 w-3.5 text-[var(--brand-text)]" />}
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="compare-ws-input"
-                className="mb-1 block text-[12.5px] font-medium text-[var(--text-secondary)]"
-              >
-                Workspace Repository
-              </label>
-              <input
-                id="compare-ws-input"
-                type="text"
-                value={workspacePath}
-                onChange={(e) => setWorkspacePath(e.target.value)}
-                className="h-[34px] w-full rounded-[7px] border border-[var(--border-strong)] bg-[var(--bg-stage)] px-3 font-mono text-[12.5px] text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="compare-mode-select"
-                className="mb-1 block text-[12.5px] font-medium text-[var(--text-secondary)]"
-              >
-                Permission Ceiling
-              </label>
-              <select
-                id="compare-mode-select"
-                value={runtimeMode}
-                onChange={(e) => setRuntimeMode(e.target.value as RuntimeMode)}
-                className="h-[34px] w-full rounded-[7px] border border-[var(--border-strong)] bg-[var(--bg-stage)] px-2.5 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
-              >
-                <option value="approval-required">Approval Required</option>
-                <option value="auto-accept-edits">Auto-Accept Edits</option>
-                <option value="full-access">Full Access</option>
-              </select>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={useWorktree}
-            onClick={() => setUseWorktree(!useWorktree)}
-            className="flex w-full items-center justify-between rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-stage)] px-3.5 py-2.5 text-left"
-          >
-            <span className="inline-flex items-center gap-2 text-[13px] text-[var(--text-primary)]">
-              <GitBranch className="h-4 w-4 text-[var(--status-success)]" strokeWidth={1.8} />
-              <span>
-                Isolate each agent in its own Git worktree (<code className="font-mono text-[12px]">wt/&lt;engine&gt;-*</code>)
-              </span>
-            </span>
-            <span
-              className={`rounded-[4px] px-2 py-0.5 text-[11.5px] font-medium ${
+          <div className="flex items-center justify-between gap-3">
+            <select
+              value={workspacePath}
+              onChange={(e) => setWorkspacePath(e.target.value)}
+              className="h-8 flex-1 rounded-[8px] border-[0.5px] border-[var(--hairline)] bg-[var(--card)] px-2.5 text-[12.5px] text-[var(--foreground)] outline-none"
+            >
+              {workspaces.map((ws) => (
+                <option key={ws.path} value={ws.path}>
+                  {ws.name} — {ws.path}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setUseWorktree((v) => !v)}
+              className={`press-feedback inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] border-[0.5px] px-2.5 text-[12px] ${
                 useWorktree
-                  ? 'bg-[var(--bg-success-soft)] text-[var(--status-success)]'
-                  : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                  ? 'border-[var(--brand)]/40 bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                  : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]'
               }`}
             >
-              {useWorktree ? 'Enabled' : 'Shared'}
-            </span>
-          </button>
-
-          <div>
-            <label
-              htmlFor="compare-prompt-input"
-              className="mb-1 block text-[12.5px] font-medium text-[var(--text-secondary)]"
-            >
-              Shared Engineering Prompt
-            </label>
-            <textarea
-              id="compare-prompt-input"
-              rows={4}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              autoFocus
-              placeholder="Implement rate-limited WebSocket reconnection with replay cursor tests…"
-              className="w-full resize-none rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-stage)] p-3 text-[13.5px] leading-[1.58] text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
-            />
+              <GitBranch className="h-3.5 w-3.5" />
+              <span>Worktree</span>
+            </button>
           </div>
-        </div>
 
-        {/* 3. Fixed Footer */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-stage)] px-5 py-3">
-          <span className="text-[12.5px] text-[var(--text-secondary)] tabular-nums">
-            {selectedIds.length} engines selected
-          </span>
-          <div className="flex items-center gap-2">
+          <textarea
+            rows={4}
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder={tr(
+              'Describe the task to dispatch simultaneously across the selected engines…',
+              '输入要同时派发给这些智能体的任务描述…',
+              lang
+            )}
+            className="w-full resize-none rounded-[10px] border-[0.5px] border-[var(--hairline)] bg-[var(--card)] px-3 py-2.5 text-[13.5px] text-[var(--foreground)] placeholder:text-[var(--subtle)] outline-none focus:border-[var(--hairline-focus)]"
+          />
+
+          <div className="flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="btn-press h-[32px] rounded-[7px] px-3 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+              className="press-feedback h-8 rounded-[8px] px-3 text-[12.5px] text-[var(--muted-foreground)] hover:bg-[var(--accent)]"
             >
-              Cancel
+              {tr('Cancel', '取消', lang)}
             </button>
             <button
-              type="submit"
-              disabled={selectedIds.length < 2 || !prompt.trim() || submitting}
-              className="btn-press inline-flex h-[32px] items-center gap-1.5 rounded-[7px] bg-[var(--accent-primary)] px-3.5 text-[13px] font-medium text-[var(--text-on-accent)] hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
+              type="button"
+              disabled={!prompt.trim() || selectedIds.length < 2 || submitting}
+              onClick={() => void handleRun()}
+              className="press-feedback h-8 rounded-[8px] bg-[var(--brand)] px-4 text-[12.5px] font-medium text-[var(--brand-foreground)] hover:opacity-90 disabled:opacity-45"
             >
-              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>{submitting ? 'Starting…' : 'Launch Parallel Compare'}</span>
+              {submitting
+                ? tr('Starting…', '启动中…', lang)
+                : tr(
+                    `Compare (${selectedIds.length})`,
+                    `开始并行对比 (${selectedIds.length})`,
+                    lang
+                  )}
             </button>
           </div>
         </div>
-      </form>
+      </div>
     </div>
   );
 }
 
-/* ── 2. Fork / Handoff Session Modal ─────────────────────────────────────── */
-
-interface ForkModalProps {
-  open: boolean;
-  sourceSession: SessionSummary | null;
-  upToItemId?: string;
-  agents: AgentCatalogEntry[];
-  onClose: () => void;
-  onConfirmFork: (params: {
-    sessionId: string;
-    upToItemId?: string;
-    targetAgentId: string;
-    targetModelId?: string;
-    title?: string;
-  }) => Promise<void>;
-}
-
 export function ForkSessionModal({
   open,
+  lang,
   sourceSession,
-  upToItemId,
   agents,
+  onConfirm,
   onClose,
-  onConfirmFork,
-}: ForkModalProps) {
-  const defaultTarget =
-    sourceSession?.agentId === 'antigravity' ? 'pi' : 'antigravity';
-  const [targetAgentId, setTargetAgentId] = useState(defaultTarget);
+}: {
+  open: boolean;
+  lang: AppLanguage;
+  sourceSession: SessionSummary | null;
+  agents: AgentCatalogEntry[];
+  onConfirm: (targetAgentId: string, targetModelId: string | undefined, title: string) => void;
+  onClose: () => void;
+}) {
+  const available = useMemo(() => agents.filter((a) => a.available), [agents]);
+  const [targetAgentId, setTargetAgentId] = useState('pi');
+  const [targetModelId, setTargetModelId] = useState('');
   const [title, setTitle] = useState('');
-  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (sourceSession) {
-      const nextAgent =
-        sourceSession.agentId === 'antigravity' ? 'pi' : 'antigravity';
-      setTargetAgentId(nextAgent);
-      setTitle(`Handoff: ${sourceSession.title}`);
+    if (!open || !sourceSession) return;
+    const alt = available.find((a) => a.id !== sourceSession.agentId) ?? available[0];
+    if (alt) {
+      setTargetAgentId(alt.id);
+      setTargetModelId(alt.models[0]?.id ?? '');
     }
-  }, [sourceSession]);
+    setTitle(`${sourceSession.title} (Fork)`);
+  }, [open, sourceSession, available]);
 
   if (!open || !sourceSession) return null;
 
-  const targetAgent = agents.find((a) => a.id === targetAgentId);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true);
-    try {
-      await onConfirmFork({
-        sessionId: sourceSession.id,
-        upToItemId,
-        targetAgentId,
-        targetModelId: targetAgent?.models[0]?.id,
-        title: title.trim() || undefined,
-      });
-      onClose();
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const targetAgent = available.find((a) => a.id === targetAgentId) ?? available[0];
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Fork and Handoff Session"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)] p-4"
     >
-      <form
-        onSubmit={handleSubmit}
-        className="flex w-full max-w-[500px] flex-col overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-        style={{ boxShadow: 'var(--shadow-floating)' }}
-      >
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+      <div className="popup-surface animate-popup-in w-[min(460px,calc(100vw-32px))] rounded-[16px] p-5">
+        <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <GitFork className="h-4 w-4 text-[var(--accent-primary)]" strokeWidth={1.8} />
-            <h2 className="font-display text-[16px] font-semibold text-[var(--text-primary)]">
-              Fork / Handoff Session
-            </h2>
+            <GitFork className="h-4 w-4 text-[var(--muted-foreground)]" />
+            <h3 className="text-[15px] font-semibold text-[var(--foreground)]">
+              {tr('Fork & Handoff Session', '分叉并交接会话', lang)}
+            </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close modal"
-            className="rounded-[6px] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+            className="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--subtle)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
-          <p className="text-[13.5px] leading-[1.58] text-[var(--text-secondary)]">
-            Create an event-sourced branch from{' '}
-            <strong className="text-[var(--text-primary)]">
-              {sourceSession.title}
-            </strong>{' '}
-            with a structured context handoff summary into another coding engine.
-          </p>
-
+        <div className="space-y-3.5">
           <div>
-            <label className="mb-2 block text-[12.5px] font-medium text-[var(--text-secondary)]">
-              Target Coding Engine
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {agents.map((ag) => (
-                <button
-                  key={ag.id}
-                  type="button"
-                  onClick={() => setTargetAgentId(ag.id)}
-                  className={`btn-press flex items-center gap-2 rounded-[8px] border p-2.5 text-left ${
-                    targetAgentId === ag.id
-                      ? 'border-[var(--accent-primary)] bg-[var(--bg-accent-soft)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-stage)] hover:border-[var(--border-strong)]'
-                  }`}
-                >
-                  <EngineMark agentId={ag.id} size={18} />
-                  <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                    {ag.name}
-                  </span>
-                </button>
-              ))}
+            <div className="mb-1.5 text-[12px] text-[var(--subtle)]">
+              {tr('Target engine', '目标智能体', lang)}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {available.map((ag) => {
+                const active = ag.id === targetAgentId;
+                return (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    onClick={() => {
+                      setTargetAgentId(ag.id);
+                      setTargetModelId(ag.models[0]?.id ?? '');
+                    }}
+                    className={`press-feedback inline-flex h-8 items-center gap-2 rounded-[8px] border px-2.5 text-[12.5px] ${
+                      active
+                        ? 'border-[var(--brand)] bg-[var(--brand-soft)] font-medium text-[var(--foreground)]'
+                        : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]'
+                    }`}
+                  >
+                    <AgentLogo agentId={ag.id} size={14} available />
+                    <span>{engineDisplayName(ag.id, ag.name)}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
+          {targetAgent && targetAgent.models.length > 0 && (
+            <div>
+              <div className="mb-1 text-[12px] text-[var(--subtle)]">
+                {tr('Model', '模型', lang)}
+              </div>
+              <select
+                value={targetModelId}
+                onChange={(e) => setTargetModelId(e.target.value)}
+                className="h-8 w-full rounded-[8px] border-[0.5px] border-[var(--hairline)] bg-[var(--card)] px-2.5 text-[12.5px] text-[var(--foreground)] outline-none"
+              >
+                {targetAgent.models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div>
-            <label
-              htmlFor="fork-title-input"
-              className="mb-1 block text-[12.5px] font-medium text-[var(--text-secondary)]"
-            >
-              New Session Title
-            </label>
+            <div className="mb-1 text-[12px] text-[var(--subtle)]">
+              {tr('Session title', '新会话标题', lang)}
+            </div>
             <input
-              id="fork-title-input"
-              type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="h-[34px] w-full rounded-[7px] border border-[var(--border-strong)] bg-[var(--bg-stage)] px-3 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
+              className="h-8 w-full rounded-[8px] border-[0.5px] border-[var(--hairline)] bg-[var(--card)] px-2.5 text-[13px] text-[var(--foreground)] outline-none focus:border-[var(--hairline-focus)]"
             />
           </div>
-        </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-stage)] px-5 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="btn-press h-[32px] rounded-[7px] px-3 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="btn-press inline-flex h-[32px] items-center gap-1.5 rounded-[7px] bg-[var(--accent-primary)] px-3.5 text-[13px] font-medium text-[var(--text-on-accent)] hover:bg-[var(--accent-primary-hover)]"
-          >
-            {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            <span>Fork to {targetAgent?.name || targetAgentId}</span>
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
-
-/* ── 3. Command Palette (⌘K) ─────────────────────────────────────────────── */
-
-export interface PaletteCommand {
-  id: string;
-  title: string;
-  subtitle?: string;
-  shortcut?: string;
-  agentId?: string;
-  onSelect: () => void;
-}
-
-export function CommandPaletteModal({
-  open,
-  commands,
-  onClose,
-}: {
-  open: boolean;
-  commands: PaletteCommand[];
-  onClose: () => void;
-}) {
-  const [query, setQuery] = useState('');
-  const [activeIndex, setActiveIndex] = useState(0);
-
-  useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIndex(0);
-    }
-  }, [open]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return commands;
-    return commands.filter(
-      (c) =>
-        c.title.toLowerCase().includes(q) ||
-        (c.subtitle && c.subtitle.toLowerCase().includes(q))
-    );
-  }, [commands, query]);
-
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [filtered.length]);
-
-  if (!open) return null;
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command Palette"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-[12vh] px-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        className="w-full max-w-[540px] overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-        style={{ boxShadow: 'var(--shadow-floating)' }}
-      >
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
-          <Search className="h-4 w-4 text-[var(--text-muted)]" strokeWidth={1.8} />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="press-feedback h-8 rounded-[8px] px-3 text-[12.5px] text-[var(--muted-foreground)] hover:bg-[var(--accent)]"
+            >
+              {tr('Cancel', '取消', lang)}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onConfirm(targetAgentId, targetModelId || undefined, title.trim() || sourceSession.title);
                 onClose();
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                if (filtered.length > 0) {
-                  setActiveIndex((i) => (i + 1) % filtered.length);
-                }
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                if (filtered.length > 0) {
-                  setActiveIndex((i) => (i - 1 + filtered.length) % filtered.length);
-                }
-              } else if (e.key === 'Enter' && filtered[activeIndex]) {
-                e.preventDefault();
-                filtered[activeIndex].onSelect();
-                onClose();
-              }
-            }}
-            autoFocus
-            placeholder="Switch session, launch engine, or run workspace action…"
-            className="w-full bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-          />
-          <kbd className="rounded-[4px] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
-            ESC
-          </kbd>
-        </div>
-
-        <div className="max-h-[340px] overflow-y-auto p-1.5">
-          {filtered.length === 0 ? (
-            <div className="flex items-center justify-between px-3 py-4 text-[13px] text-[var(--text-secondary)]">
-              <span>No matching commands or sessions for “{query}”</span>
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                className="text-[var(--accent-text)] hover:underline"
-              >
-                Clear filter
-              </button>
-            </div>
-          ) : (
-            filtered.map((cmd, idx) => {
-              const active = idx === activeIndex;
-              return (
-                <button
-                  key={cmd.id}
-                  type="button"
-                  onClick={() => {
-                    cmd.onSelect();
-                    onClose();
-                  }}
-                  onMouseEnter={() => setActiveIndex(idx)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-[7px] px-3 py-2 text-left ${
-                    active
-                      ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    {cmd.agentId && <EngineMark agentId={cmd.agentId} size={16} />}
-                    <span className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">
-                      {cmd.title}
-                    </span>
-                    {cmd.subtitle && (
-                      <span className="truncate text-[12px] text-[var(--text-muted)]">
-                        {cmd.subtitle}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    {cmd.shortcut && (
-                      <kbd className="rounded-[4px] bg-[var(--bg-stage)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                        {cmd.shortcut}
-                      </kbd>
-                    )}
-                    {active && (
-                      <CornerDownLeft className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    )}
-                  </div>
-                </button>
-              );
-            })
-          )}
+              }}
+              className="press-feedback h-8 rounded-[8px] bg-[var(--brand)] px-4 text-[12.5px] font-medium text-[var(--brand-foreground)] hover:opacity-90"
+            >
+              {tr('Create Fork', '确认分叉', lang)}
+            </button>
+          </div>
         </div>
       </div>
     </div>

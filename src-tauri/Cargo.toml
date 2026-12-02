@@ -1,6 +1,6 @@
 [package]
 name = "baton-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Baton native macOS desktop shell and voice bridge"
 authors = ["Baton Contributors"]
 edition = "2021"
